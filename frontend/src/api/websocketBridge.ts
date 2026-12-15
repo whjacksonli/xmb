@@ -5,6 +5,7 @@ import { getSharedWebSocketClient } from '@/api/websocket';
 import { keys } from '@/api/queryKeys';
 import { isRecentLocalInvalidate } from '@/api/invalidationTracker';
 import type { Forward, ForwardProbeSnapshot, PanelAlert } from '@/generated/zod';
+import type { ClientPageResponse, ClientTraffic } from '@/schemas/client';
 
 type Handler = (payload: unknown) => void;
 
@@ -56,6 +57,69 @@ export function useWebSocketBridge() {
     const onInbounds: Handler = (payload) => {
       if (!Array.isArray(payload)) return;
       queryClient.setQueryData(keys.inbounds.slim(), payload);
+      void queryClient.invalidateQueries({ queryKey: keys.inbounds.options() });
+      void queryClient.invalidateQueries({ queryKey: ['inbounds', 'node'] });
+    };
+
+    const onTraffic: Handler = (payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      const p = payload as { onlineClients?: unknown };
+      if (!Array.isArray(p.onlineClients)) return;
+      const onlineList = p.onlineClients.filter((e): e is string => typeof e === 'string');
+      queryClient.setQueryData(keys.clients.onlines(), onlineList);
+      queryClient.setQueriesData<ClientPageResponse>({ queryKey: ['clients', 'list'] }, (prev) => {
+        if (!prev || !prev.summary) return prev;
+        const disabledOnPage = new Set<string>();
+        for (const item of prev.items) {
+          if (item && item.enable === false) {
+            disabledOnPage.add(item.email);
+          }
+        }
+        const deactiveSet = new Set(prev.summary.deactive ?? []);
+        const nextOnline = onlineList.filter(
+          (em) => !disabledOnPage.has(em) && !deactiveSet.has(em),
+        );
+        return {
+          ...prev,
+          summary: {
+            ...prev.summary,
+            online: nextOnline,
+          },
+        };
+      });
+    };
+
+    const onClientStats: Handler = (payload) => {
+      if (!payload || typeof payload !== 'object') return;
+      const p = payload as {
+        clients?: Array<ClientTraffic & { email?: string }>;
+      };
+      if (!Array.isArray(p.clients) || p.clients.length === 0) return;
+      const byEmail = new Map<string, ClientTraffic>();
+      for (const row of p.clients) {
+        if (row && typeof row.email === 'string' && row.email) {
+          byEmail.set(row.email, row);
+        }
+      }
+      if (byEmail.size === 0) return;
+      queryClient.setQueriesData<ClientPageResponse>({ queryKey: ['clients', 'list'] }, (prev) => {
+        if (!prev) return prev;
+        let touched = false;
+        const nextItems = prev.items.map((row) => {
+          const upd = byEmail.get(row.email);
+          if (!upd) return row;
+          touched = true;
+          const merged: ClientTraffic = { ...(row.traffic ?? {}) };
+          if (typeof upd.up === 'number') merged.up = upd.up;
+          if (typeof upd.down === 'number') merged.down = upd.down;
+          if (typeof upd.total === 'number') merged.total = upd.total;
+          if (typeof upd.expiryTime === 'number') merged.expiryTime = upd.expiryTime;
+          if (typeof upd.enable === 'boolean') merged.enable = upd.enable;
+          if (typeof upd.lastOnline === 'number') merged.lastOnline = upd.lastOnline;
+          return { ...row, traffic: merged };
+        });
+        return touched ? { ...prev, items: nextItems } : prev;
+      });
     };
 
     const onForwards: Handler = (payload) => {
@@ -101,6 +165,8 @@ export function useWebSocketBridge() {
     client.on('forwards', onForwards);
     client.on('forward_probes', onForwardProbes);
     client.on('alerts', onAlerts);
+    client.on('traffic', onTraffic);
+    client.on('client_stats', onClientStats);
     client.connect();
 
     return () => {
@@ -111,6 +177,8 @@ export function useWebSocketBridge() {
       client.off('forwards', onForwards);
       client.off('forward_probes', onForwardProbes);
       client.off('alerts', onAlerts);
+      client.off('traffic', onTraffic);
+      client.off('client_stats', onClientStats);
       if (invalidateTimer != null) {
         clearTimeout(invalidateTimer);
         invalidateTimer = null;

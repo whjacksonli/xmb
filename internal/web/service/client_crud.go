@@ -442,13 +442,11 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		}
 	}
 
-	// UpdateInboundClient renames the record atomically with each inbound's
-	// settings JSON; this direct write only covers records with no inbound left.
 	if len(inboundIds) == 0 {
 		merged := updated.ToRecord()
 		merged.ManualDisabled = manualDisabled
 		if err := database.GetDB().Model(&model.ClientRecord{}).Where("id = ?", id).
-			Select("*").Omit("id", "created_at").Updates(merged).Error; err != nil {
+			Select("*").Omit("id", "created_at", "sub_item_order").Updates(merged).Error; err != nil {
 			return needRestart, err
 		}
 		if err := inboundSvc.UpdateClientStat(database.GetDB(), existing.Email, merged.ToClient()); err != nil {

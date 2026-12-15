@@ -39,6 +39,54 @@ export interface UserSaveInput {
   attachIds: number[];
   detachIds: number[];
   externalLinks: ExternalLinkInput[];
+  externalLinksChanged: boolean;
+}
+
+export interface UserSaveResult {
+  ok: boolean;
+  clientUpdated?: boolean;
+  currentEmail?: string;
+  attachedIds?: number[];
+  detachedIds?: number[];
+  externalLinksSaved?: boolean;
+}
+
+interface EditBaseline {
+  email: string;
+  subId: string;
+  uuid: string;
+  flow: string;
+  totalGBStr: string;
+  expiryDateStr: string;
+  reset: number;
+  limitIp: number;
+  comment: string;
+  enable: boolean;
+  inboundIds: number[];
+  externalLinks: ExternalLinkInput[];
+}
+
+function normalizeExternalLinkRows(
+  rows: ReadonlyArray<{ value: string; remark?: string }> | undefined,
+): ExternalLinkInput[] {
+  if (!rows) return [];
+  return rows
+    .map((row) => ({
+      kind: 'link' as const,
+      value: row.value.trim(),
+      remark: (row.remark ?? '').trim(),
+    }))
+    .filter((row) => row.value !== '');
+}
+
+function areExternalLinksEqual(a: ExternalLinkInput[], b: ExternalLinkInput[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (item, idx) =>
+      item.kind === b[idx].kind &&
+      item.value === b[idx].value &&
+      item.remark === b[idx].remark,
+  );
 }
 
 export interface UserFormDrawerProps {
@@ -47,8 +95,10 @@ export interface UserFormDrawerProps {
   mode: 'add' | 'edit';
   client: ClientRecord | null;
   hydrated: ClientHydrate | null;
+  hydrating?: boolean;
+  onRetryHydrate?: () => void;
   inbounds: InboundOption[];
-  onSave: (input: UserSaveInput) => Promise<boolean>;
+  onSave: (input: UserSaveInput) => Promise<boolean | UserSaveResult>;
 }
 
 export function UserFormDrawer({
@@ -57,10 +107,13 @@ export function UserFormDrawer({
   mode,
   client,
   hydrated,
+  hydrating = false,
+  onRetryHydrate,
   inbounds,
   onSave,
 }: UserFormDrawerProps) {
   const isEdit = mode === 'edit' && client != null;
+  const editBlocked = isEdit && hydrated == null;
   const { data: nodes = [] } = useNodesQuery();
 
   const nodeMap = useMemo(() => {
@@ -93,69 +146,99 @@ export function UserFormDrawer({
   const [saving, setSaving] = useState(false);
   const initializedSessionRef = useRef<string | null>(null);
   const seededAddInboundsRef = useRef(false);
+  const baselineRef = useRef<EditBaseline | null>(null);
+  const expiryDirtyRef = useRef(false);
 
   const initialInboundIds = useMemo(
-    () => hydrated?.inboundIds ?? client?.inboundIds ?? [],
-    [hydrated, client],
+    () => hydrated?.inboundIds ?? [],
+    [hydrated],
   );
 
   useEffect(() => {
     if (!open) {
       initializedSessionRef.current = null;
       seededAddInboundsRef.current = false;
+      baselineRef.current = null;
+      expiryDirtyRef.current = false;
       return;
     }
-    const sessionKey = isEdit
-      ? `edit:${client?.email ?? ''}:${hydrated ? 'hydrated' : 'base'}`
-      : 'add';
-    if (initializedSessionRef.current === sessionKey) {
-      if (!isEdit && !seededAddInboundsRef.current && inbounds.length > 0) {
+    if (isEdit) {
+      if (!hydrated) {
+        return;
+      }
+      const sessionKey = `edit:${hydrated.client.email || client?.email || ''}`;
+      if (initializedSessionRef.current === sessionKey) {
+        return;
+      }
+      initializedSessionRef.current = sessionKey;
+      seededAddInboundsRef.current = false;
+      expiryDirtyRef.current = false;
+
+      const src = hydrated.client;
+      const normExt = normalizeExternalLinkRows(hydrated.externalLinks);
+      const totalGBStr = bytesToGBString(src.totalGB);
+      const expStr = toLocalDateInput(src.expiryTime);
+      const cleanReset = Math.max(0, Math.trunc(Number(src.reset) || 0));
+      const cleanLimitIp = Math.max(0, Math.trunc(Number(src.limitIp) || 0));
+
+      baselineRef.current = {
+        email: (src.email || '').trim(),
+        subId: (src.subId || '').trim(),
+        uuid: (src.uuid || '').trim(),
+        flow: src.flow || '',
+        totalGBStr,
+        expiryDateStr: expStr,
+        reset: cleanReset,
+        limitIp: cleanLimitIp,
+        comment: src.comment ?? '',
+        enable: src.enable ?? true,
+        inboundIds: [...initialInboundIds],
+        externalLinks: normExt,
+      };
+
+      setEmail(src.email || '');
+      setSubId(src.subId || '');
+      setUuid(src.uuid || '');
+      setPassword(src.password || '');
+      setFlow(src.flow || '');
+      setTotalGB(totalGBStr);
+      setExpiryDateStr(expStr);
+      setResetDays(String(cleanReset));
+      setLimitIp(String(cleanLimitIp));
+      setComment(src.comment ?? '');
+      setEnable(src.enable ?? true);
+      setSelectedInboundIds(initialInboundIds);
+      setExternalLinks(normExt.map((item) => ({ ...item })));
+      setNewExtLinksText('');
+      return;
+    }
+
+    if (initializedSessionRef.current === 'add') {
+      if (!seededAddInboundsRef.current && inbounds.length > 0) {
         seededAddInboundsRef.current = true;
         setSelectedInboundIds(inbounds.map((ib) => ib.id));
       }
       return;
     }
-    initializedSessionRef.current = sessionKey;
-    seededAddInboundsRef.current = !isEdit && inbounds.length > 0;
+    initializedSessionRef.current = 'add';
+    seededAddInboundsRef.current = inbounds.length > 0;
+    baselineRef.current = null;
+    expiryDirtyRef.current = false;
 
-    const src = hydrated?.client ?? client;
-    if (isEdit && src) {
-      setEmail(src.email || '');
-      setSubId(src.subId || '');
-      setUuid(src.uuid || RandomUtil.randomUUID());
-      setPassword(src.password || RandomUtil.randomShadowsocksPassword());
-      setFlow(src.flow || '');
-      setTotalGB(bytesToGBString(src.totalGB));
-      setExpiryDateStr(toLocalDateInput(src.expiryTime));
-      setResetDays(String(src.reset || 0));
-      setLimitIp(String(src.limitIp || 0));
-      setComment(src.comment || '');
-      setEnable(src.enable ?? true);
-      setSelectedInboundIds(initialInboundIds);
-      setExternalLinks(
-        (hydrated?.externalLinks ?? []).map((item) => ({
-          kind: 'link',
-          value: item.value,
-          remark: item.remark || '',
-        })),
-      );
-      setNewExtLinksText('');
-    } else {
-      setEmail(`u-${RandomUtil.randomLowerAndNum(6)}`);
-      setSubId(RandomUtil.randomLowerAndNum(16));
-      setUuid(RandomUtil.randomUUID());
-      setPassword(RandomUtil.randomShadowsocksPassword());
-      setFlow('xtls-rprx-vision');
-      setTotalGB('0');
-      setExpiryDateStr('');
-      setResetDays('0');
-      setLimitIp('0');
-      setComment('');
-      setEnable(true);
-      setSelectedInboundIds(inbounds.map((ib) => ib.id));
-      setExternalLinks([]);
-      setNewExtLinksText('');
-    }
+    setEmail(`u-${RandomUtil.randomLowerAndNum(6)}`);
+    setSubId(RandomUtil.randomLowerAndNum(16));
+    setUuid(RandomUtil.randomUUID());
+    setPassword(RandomUtil.randomShadowsocksPassword());
+    setFlow('xtls-rprx-vision');
+    setTotalGB('0');
+    setExpiryDateStr('');
+    setResetDays('0');
+    setLimitIp('0');
+    setComment('');
+    setEnable(true);
+    setSelectedInboundIds(inbounds.map((ib) => ib.id));
+    setExternalLinks([]);
+    setNewExtLinksText('');
   }, [open, isEdit, client, hydrated, initialInboundIds, inbounds]);
 
   const groupedInbounds = useMemo(() => {
@@ -195,51 +278,16 @@ export function UserFormDrawer({
   };
 
   const handleSubmit = async () => {
+    if (isEdit && (!hydrated || !baselineRef.current)) {
+      return;
+    }
     const cleanEmail = email.trim();
     if (!cleanEmail || hasForbiddenClientChars(cleanEmail)) {
       getMessage().error('用户标识不能为空，且不能包含空格或斜杠');
       return;
     }
-    const cleanSub = subId.trim() || RandomUtil.randomLowerAndNum(16);
-    if (hasForbiddenClientChars(cleanSub)) {
-      getMessage().error('订阅标识不能包含空格或斜杠');
-      return;
-    }
 
-    const gbNum = Math.max(0, Number(totalGB) || 0);
-    const totalBytes = Math.round(gbNum * ONE_GB);
-    const expiryMs = expiryDateStr
-      ? new Date(`${expiryDateStr}T23:59:59`).getTime()
-      : 0;
-
-    const clientPayload: Record<string, unknown> = {
-      email: cleanEmail,
-      id: uuid.trim() || RandomUtil.randomUUID(),
-      password: password.trim() || RandomUtil.randomShadowsocksPassword(),
-      auth: password.trim().slice(0, 16) || RandomUtil.randomLowerAndNum(12),
-      flow: flow.trim(),
-      security: 'auto',
-      subId: cleanSub,
-      totalGB: totalBytes,
-      expiryTime: Number.isFinite(expiryMs) && expiryMs > 0 ? expiryMs : 0,
-      reset: Math.max(0, Math.trunc(Number(resetDays) || 0)),
-      limitIp: Math.max(0, Math.trunc(Number(limitIp) || 0)),
-      comment: comment.trim(),
-      enable,
-    };
-
-    const prevSet = new Set(initialInboundIds);
-    const nextSet = new Set(selectedInboundIds);
-    const attachIds = selectedInboundIds.filter((id) => !prevSet.has(id));
-    const detachIds = initialInboundIds.filter((id) => !nextSet.has(id));
-
-    const cleanedExtLinks = externalLinks
-      .map((row) => ({
-        kind: 'link' as const,
-        value: row.value.trim(),
-        remark: row.remark.trim(),
-      }))
-      .filter((row) => row.value !== '');
+    const cleanedExtLinks = normalizeExternalLinkRows(externalLinks);
     if (newExtLinksText.trim()) {
       const extraLines = newExtLinksText
         .split(/\r?\n/)
@@ -255,17 +303,157 @@ export function UserFormDrawer({
       }
     }
 
+    if (isEdit && baselineRef.current) {
+      const base = baselineRef.current;
+      const trimmedSub = subId.trim();
+      if (hasForbiddenClientChars(trimmedSub)) {
+        getMessage().error('订阅标识不能包含空格或斜杠');
+        return;
+      }
+      const trimmedUuid = uuid.trim();
+      if (trimmedUuid !== base.uuid && !trimmedUuid) {
+        getMessage().error('UUID 不能为空');
+        return;
+      }
+
+      const patch: Record<string, unknown> = {};
+      if (cleanEmail !== base.email) {
+        patch.email = cleanEmail;
+      }
+      if (trimmedSub !== base.subId) {
+        patch.subId = trimmedSub;
+      }
+      if (trimmedUuid !== base.uuid) {
+        patch.id = trimmedUuid;
+      }
+      if (flow.trim() !== base.flow.trim()) {
+        patch.flow = flow.trim();
+      }
+      if (totalGB.trim() !== base.totalGBStr) {
+        const gbNum = Math.max(0, Number(totalGB) || 0);
+        patch.totalGB = Math.round(gbNum * ONE_GB);
+      }
+      if (expiryDirtyRef.current || expiryDateStr !== base.expiryDateStr) {
+        const expiryMs = expiryDateStr
+          ? new Date(`${expiryDateStr}T23:59:59`).getTime()
+          : 0;
+        patch.expiryTime = Number.isFinite(expiryMs) && expiryMs > 0 ? expiryMs : 0;
+      }
+      const nextReset = Math.max(0, Math.trunc(Number(resetDays) || 0));
+      if (nextReset !== base.reset) {
+        patch.reset = nextReset;
+      }
+      const nextLimitIp = Math.max(0, Math.trunc(Number(limitIp) || 0));
+      if (nextLimitIp !== base.limitIp) {
+        patch.limitIp = nextLimitIp;
+      }
+      if (comment !== base.comment) {
+        patch.comment = comment.trim();
+      }
+      if (enable !== base.enable) {
+        patch.enable = enable;
+      }
+
+      const prevSet = new Set(base.inboundIds);
+      const nextSet = new Set(selectedInboundIds);
+      const attachIds = selectedInboundIds.filter((id) => !prevSet.has(id));
+      const detachIds = base.inboundIds.filter((id) => !nextSet.has(id));
+      const externalLinksChanged = !areExternalLinksEqual(base.externalLinks, cleanedExtLinks);
+
+      setSaving(true);
+      try {
+        const rawRes = await onSave({
+          isEdit: true,
+          originalEmail: base.email || client?.email || cleanEmail,
+          clientPayload: patch,
+          inboundIds: selectedInboundIds,
+          attachIds,
+          detachIds,
+          externalLinks: cleanedExtLinks,
+          externalLinksChanged,
+        });
+        const res: UserSaveResult =
+          typeof rawRes === 'boolean' ? { ok: rawRes } : rawRes;
+        if (res.ok) {
+          onOpenChange(false);
+          return;
+        }
+        if (res.clientUpdated) {
+          if (typeof patch.email === 'string') base.email = patch.email;
+          if (typeof patch.subId === 'string') base.subId = patch.subId;
+          if (typeof patch.id === 'string') base.uuid = patch.id;
+          if (typeof patch.flow === 'string') base.flow = patch.flow;
+          if (typeof patch.totalGB === 'number') base.totalGBStr = totalGB.trim();
+          if (typeof patch.expiryTime === 'number') {
+            base.expiryDateStr = expiryDateStr;
+            expiryDirtyRef.current = false;
+          }
+          if (typeof patch.reset === 'number') base.reset = patch.reset;
+          if (typeof patch.limitIp === 'number') base.limitIp = patch.limitIp;
+          if (typeof patch.comment === 'string') {
+            base.comment = patch.comment;
+            setComment(patch.comment);
+          }
+          if (typeof patch.enable === 'boolean') base.enable = patch.enable;
+        }
+        if (res.attachedIds && res.attachedIds.length > 0) {
+          base.inboundIds = Array.from(new Set([...base.inboundIds, ...res.attachedIds]));
+        }
+        if (res.detachedIds && res.detachedIds.length > 0) {
+          const detSet = new Set(res.detachedIds);
+          base.inboundIds = base.inboundIds.filter((id) => !detSet.has(id));
+        }
+        if (res.externalLinksSaved) {
+          base.externalLinks = cleanedExtLinks.map((item) => ({ ...item }));
+          setExternalLinks(cleanedExtLinks.map((item) => ({ ...item })));
+          setNewExtLinksText('');
+        }
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
+    const cleanSub = subId.trim() || RandomUtil.randomLowerAndNum(16);
+    if (hasForbiddenClientChars(cleanSub)) {
+      getMessage().error('订阅标识不能包含空格或斜杠');
+      return;
+    }
+    const gbNum = Math.max(0, Number(totalGB) || 0);
+    const totalBytes = Math.round(gbNum * ONE_GB);
+    const expiryMs = expiryDateStr
+      ? new Date(`${expiryDateStr}T23:59:59`).getTime()
+      : 0;
+    const trimmedPassword = password.trim() || RandomUtil.randomShadowsocksPassword();
+    const clientPayload: Record<string, unknown> = {
+      email: cleanEmail,
+      id: uuid.trim() || RandomUtil.randomUUID(),
+      password: trimmedPassword,
+      auth: trimmedPassword.slice(0, 16) || RandomUtil.randomLowerAndNum(12),
+      flow: flow.trim(),
+      security: 'auto',
+      subId: cleanSub,
+      totalGB: totalBytes,
+      expiryTime: Number.isFinite(expiryMs) && expiryMs > 0 ? expiryMs : 0,
+      reset: Math.max(0, Math.trunc(Number(resetDays) || 0)),
+      limitIp: Math.max(0, Math.trunc(Number(limitIp) || 0)),
+      comment: comment.trim(),
+      enable,
+    };
+
     setSaving(true);
     try {
-      const ok = await onSave({
-        isEdit,
-        originalEmail: client?.email || cleanEmail,
+      const rawRes = await onSave({
+        isEdit: false,
+        originalEmail: cleanEmail,
         clientPayload,
         inboundIds: selectedInboundIds,
-        attachIds,
-        detachIds,
+        attachIds: [],
+        detachIds: [],
         externalLinks: cleanedExtLinks,
+        externalLinksChanged: cleanedExtLinks.length > 0,
       });
+      const ok = typeof rawRes === 'boolean' ? rawRes : rawRes.ok;
       if (ok) onOpenChange(false);
     } finally {
       setSaving(false);
@@ -284,12 +472,35 @@ export function UserFormDrawer({
           <Button variant="secondary" onClick={() => onOpenChange(false)}>
             取消
           </Button>
-          <Button disabled={saving} onClick={handleSubmit}>
+          <Button disabled={saving || editBlocked} onClick={handleSubmit}>
             {saving ? '正在保存…' : isEdit ? '保存用户' : '创建用户'}
           </Button>
         </>
       }
     >
+      {editBlocked ? (
+        <div className="xmb-inner space-y-3 p-4 text-center">
+          {hydrating ? (
+            <p className="text-xs text-[color:var(--xmb-text-muted)]">
+              正在读取用户完整凭证与外链详情…
+            </p>
+          ) : (
+            <>
+              <p className="text-xs text-[color:var(--xmb-danger)]">
+                无法读取该用户的完整详情，为防止覆盖原凭证或清空外部链接，已禁止编辑。
+              </p>
+              {onRetryHydrate ? (
+                <div className="flex justify-center">
+                  <Button type="button" size="sm" variant="secondary" onClick={onRetryHydrate}>
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    重试读取
+                  </Button>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+      ) : (
       <div className="space-y-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="block space-y-1">
@@ -356,6 +567,9 @@ export function UserFormDrawer({
             <NativeSelect value={flow} onChange={(e) => setFlow(e.target.value)}>
               <option value="xtls-rprx-vision">xtls-rprx-vision（TCP+REALITY/TLS 推荐）</option>
               <option value="">无流控（XHTTP / WS / gRPC）</option>
+              {flow !== '' && flow !== 'xtls-rprx-vision' ? (
+                <option value={flow}>{flow}</option>
+              ) : null}
             </NativeSelect>
           </label>
         </div>
@@ -382,6 +596,7 @@ export function UserFormDrawer({
                 <button
                   type="button"
                   onClick={() => {
+                    expiryDirtyRef.current = true;
                     const next = new Date(Date.now() + 30 * 86400 * 1000);
                     setExpiryDateStr(toLocalDateInput(next.getTime()));
                   }}
@@ -392,7 +607,10 @@ export function UserFormDrawer({
                 {expiryDateStr ? (
                   <button
                     type="button"
-                    onClick={() => setExpiryDateStr('')}
+                    onClick={() => {
+                      expiryDirtyRef.current = true;
+                      setExpiryDateStr('');
+                    }}
                     className="text-[11px] text-[color:var(--xmb-text-muted)] hover:text-[color:var(--xmb-text)] hover:underline cursor-pointer"
                   >
                     清空（长期）
@@ -405,12 +623,16 @@ export function UserFormDrawer({
                 type="date"
                 aria-label="到期日期"
                 value={expiryDateStr}
-                onChange={(e) => setExpiryDateStr(e.target.value)}
+                onChange={(e) => {
+                  expiryDirtyRef.current = true;
+                  setExpiryDateStr(e.target.value);
+                }}
               />
             ) : (
               <button
                 type="button"
                 onClick={() => {
+                  expiryDirtyRef.current = true;
                   const next = new Date(Date.now() + 30 * 86400 * 1000);
                   setExpiryDateStr(toLocalDateInput(next.getTime()));
                 }}
@@ -617,6 +839,7 @@ export function UserFormDrawer({
           <Switch checked={enable} onCheckedChange={setEnable} aria-label="启用该用户" />
         </div>
       </div>
+      )}
     </SideDrawer>
   );
 }

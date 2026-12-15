@@ -24,18 +24,17 @@ import { Modal } from '@/components/ui/dialog';
 import { GlassCard } from '@/components/xmb/GlassCard';
 import { StatCard } from '@/components/xmb/StatCard';
 import { MetricBar } from '@/components/xmb/MetricBar';
-import { UserFormDrawer, type UserSaveInput } from './UserFormDrawer';
+import { UserFormDrawer, type UserSaveInput, type UserSaveResult } from './UserFormDrawer';
 import { UserShareModal } from './UserShareModal';
 
 export default function UsersPage() {
   const {
     clients,
-    total,
+    filtered,
     summary,
     query,
     setQuery,
     inbounds,
-    onlines,
     loading,
     webDomain,
     subPath,
@@ -54,7 +53,7 @@ export default function UsersPage() {
     setExternalLinks,
   } = useClients();
 
-  const onlineSet = useMemo(() => new Set(onlines), [onlines]);
+  const onlineSet = useMemo(() => new Set(summary.online), [summary.online]);
   const inboundsById = useMemo(() => {
     const map: Record<number, InboundOption> = {};
     for (const ib of inbounds) {
@@ -70,6 +69,7 @@ export default function UsersPage() {
   const [drawerMode, setDrawerMode] = useState<'add' | 'edit'>('add');
   const [editingClient, setEditingClient] = useState<ClientRecord | null>(null);
   const [hydratedClient, setHydratedClient] = useState<ClientHydrate | null>(null);
+  const [hydratingClient, setHydratingClient] = useState(false);
 
   const [shareClient, setShareClient] = useState<ClientRecord | null>(null);
   const [deletingClient, setDeletingClient] = useState<ClientRecord | null>(null);
@@ -89,6 +89,7 @@ export default function UsersPage() {
     setDrawerMode('add');
     setEditingClient(null);
     setHydratedClient(null);
+    setHydratingClient(false);
     setDrawerOpen(true);
   }, []);
 
@@ -115,39 +116,117 @@ export default function UsersPage() {
     }
   }, [searchParams, setSearchParams, openAdd, query, setQuery]);
 
+  const loadHydratedClient = useCallback(
+    async (email: string) => {
+      setHydratingClient(true);
+      try {
+        const full = await hydrate(email);
+        setHydratedClient(full);
+      } finally {
+        setHydratingClient(false);
+      }
+    },
+    [hydrate],
+  );
+
   const openEdit = async (c: ClientRecord) => {
-    const full = await hydrate(c.email);
     setDrawerMode('edit');
     setEditingClient(c);
-    setHydratedClient(full);
+    setHydratedClient(null);
     setDrawerOpen(true);
+    await loadHydratedClient(c.email);
   };
 
-  const handleSave = async (input: UserSaveInput): Promise<boolean> => {
+  const isMutationOk = (msg: { success?: boolean; msg?: string; obj?: unknown } | null | undefined): boolean => {
+    if (!msg?.success) return false;
+    if (msg.obj && typeof msg.obj === 'object') {
+      const errs = (msg.obj as { errors?: unknown }).errors;
+      if (Array.isArray(errs) && errs.length > 0) {
+        getMessage().error(String(errs[0]));
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const handleSave = async (input: UserSaveInput): Promise<UserSaveResult> => {
     const targetEmail = String(input.clientPayload.email || input.originalEmail);
     if (!input.isEdit) {
       const msg = await create({
         client: input.clientPayload,
         inboundIds: input.inboundIds,
       });
-      if (!msg?.success) return false;
+      if (!isMutationOk(msg)) return { ok: false };
       if (input.externalLinks.length > 0) {
-        await setExternalLinks(targetEmail, input.externalLinks);
+        const extMsg = await setExternalLinks(targetEmail, input.externalLinks, { skipInvalidate: true });
+        await refresh();
+        if (!isMutationOk(extMsg)) {
+          const createdRecord: ClientRecord = {
+            email: targetEmail,
+            subId: typeof input.clientPayload.subId === 'string' ? input.clientPayload.subId : '',
+            uuid: typeof input.clientPayload.id === 'string' ? input.clientPayload.id : '',
+            password: typeof input.clientPayload.password === 'string' ? input.clientPayload.password : '',
+            auth: typeof input.clientPayload.auth === 'string' ? input.clientPayload.auth : '',
+            flow: typeof input.clientPayload.flow === 'string' ? input.clientPayload.flow : '',
+            totalGB: typeof input.clientPayload.totalGB === 'number' ? input.clientPayload.totalGB : 0,
+            expiryTime: typeof input.clientPayload.expiryTime === 'number' ? input.clientPayload.expiryTime : 0,
+            reset: typeof input.clientPayload.reset === 'number' ? input.clientPayload.reset : 0,
+            limitIp: typeof input.clientPayload.limitIp === 'number' ? input.clientPayload.limitIp : 0,
+            comment: typeof input.clientPayload.comment === 'string' ? input.clientPayload.comment : '',
+            enable: typeof input.clientPayload.enable === 'boolean' ? input.clientPayload.enable : true,
+          };
+          setDrawerMode('edit');
+          setEditingClient(createdRecord);
+          setHydratedClient({
+            client: createdRecord,
+            inboundIds: input.inboundIds,
+            externalLinks: [],
+          });
+          return { ok: false, currentEmail: targetEmail };
+        }
+      }
+      return { ok: true, currentEmail: targetEmail };
+    }
+
+    let activeEmail = input.originalEmail;
+    let mutatedAny = false;
+    const result: UserSaveResult = { ok: false, currentEmail: activeEmail };
+    try {
+      if (Object.keys(input.clientPayload).length > 0) {
+        const updMsg = await update(activeEmail, input.clientPayload, { skipInvalidate: true });
+        if (!isMutationOk(updMsg)) return result;
+        mutatedAny = true;
+        if (typeof input.clientPayload.email === 'string' && input.clientPayload.email.trim()) {
+          activeEmail = input.clientPayload.email.trim();
+        }
+        result.clientUpdated = true;
+        result.currentEmail = activeEmail;
+      }
+      if (input.attachIds.length > 0) {
+        const attMsg = await attach(activeEmail, input.attachIds, { skipInvalidate: true });
+        if (!isMutationOk(attMsg)) return result;
+        mutatedAny = true;
+        result.attachedIds = input.attachIds;
+      }
+      if (input.detachIds.length > 0) {
+        const detMsg = await detach(activeEmail, input.detachIds, { skipInvalidate: true });
+        if (!isMutationOk(detMsg)) return result;
+        mutatedAny = true;
+        result.detachedIds = input.detachIds;
+      }
+      if (input.externalLinksChanged) {
+        const extMsg = await setExternalLinks(activeEmail, input.externalLinks, { skipInvalidate: true });
+        if (!isMutationOk(extMsg)) return result;
+        mutatedAny = true;
+        result.externalLinksSaved = true;
+      }
+      result.ok = true;
+      return result;
+    } finally {
+      if (mutatedAny) {
         await refresh();
       }
-      return true;
     }
-    const updMsg = await update(input.originalEmail, input.clientPayload);
-    if (!updMsg?.success) return false;
-    if (input.attachIds.length > 0) {
-      await attach(targetEmail, input.attachIds);
-    }
-    if (input.detachIds.length > 0) {
-      await detach(targetEmail, input.detachIds);
-    }
-    await setExternalLinks(targetEmail, input.externalLinks);
-    await refresh();
-    return true;
   };
 
   const copySub = async (c: ClientRecord) => {
@@ -168,7 +247,13 @@ export default function UsersPage() {
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil((total || 0) / (query.pageSize || 25)));
+  const totalPages = Math.max(1, Math.ceil((filtered || 0) / (query.pageSize || 25)));
+
+  useEffect(() => {
+    if (!loading && query.page > 1 && query.page > totalPages) {
+      setQuery({ ...query, page: totalPages });
+    }
+  }, [loading, query, setQuery, totalPages]);
 
   return (
     <div className="space-y-4">
@@ -227,7 +312,7 @@ export default function UsersPage() {
               ['online', '在线'],
               ['active', '活跃'],
               ['depleted', '已耗尽/过期'],
-              ['disabled', '已停用'],
+              ['deactive', '已停用'],
             ] as const
           ).map(([key, label]) => (
             <button
@@ -422,6 +507,10 @@ export default function UsersPage() {
         mode={drawerMode}
         client={editingClient}
         hydrated={hydratedClient}
+        hydrating={hydratingClient}
+        onRetryHydrate={
+          editingClient ? () => void loadHydratedClient(editingClient.email) : undefined
+        }
         inbounds={inbounds}
         onSave={handleSave}
       />

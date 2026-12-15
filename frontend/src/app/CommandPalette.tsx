@@ -94,6 +94,7 @@ export function CommandPalette({
           page: 1,
           pageSize: 8,
           search: debouncedQ || undefined,
+          omitSummary: true,
         },
         { silent: true },
       );

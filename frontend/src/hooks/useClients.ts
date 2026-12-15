@@ -278,9 +278,9 @@ export function useClients() {
   });
 
   const updateMut = useMutation({
-    mutationFn: ({ email, client }: { email: string; client: unknown }) =>
+    mutationFn: ({ email, client }: { email: string; client: unknown; skipInvalidate?: boolean }) =>
       HttpUtil.post(`/panel/api/clients/update?email=${encodeURIComponent(email)}`, client, JSON_HEADERS),
-    onSuccess: (msg) => { if (msg?.success) invalidateAll(); },
+    onSuccess: (msg, vars) => { if (msg?.success && !vars.skipInvalidate) invalidateAll(); },
   });
 
   const removeMut = useMutation({
@@ -327,15 +327,15 @@ export function useClients() {
   });
 
   const attachMut = useMutation({
-    mutationFn: ({ email, inboundIds }: { email: string; inboundIds: number[] }) =>
+    mutationFn: ({ email, inboundIds }: { email: string; inboundIds: number[]; skipInvalidate?: boolean }) =>
       HttpUtil.post(`/panel/api/clients/${encodeURIComponent(email)}/attach`, { inboundIds }, { ...JSON_HEADERS, silentSuccess: true }),
-    onSuccess: (msg) => { if (msg?.success) invalidateAll(); },
+    onSuccess: (msg, vars) => { if (msg?.success && !vars.skipInvalidate) invalidateAll(); },
   });
 
   const setExternalLinksMut = useMutation({
-    mutationFn: ({ email, externalLinks }: { email: string; externalLinks: ExternalLinkInput[] }) =>
+    mutationFn: ({ email, externalLinks }: { email: string; externalLinks: ExternalLinkInput[]; skipInvalidate?: boolean }) =>
       HttpUtil.post(`/panel/api/clients/${encodeURIComponent(email)}/externalLinks`, { externalLinks }, { ...JSON_HEADERS, silentSuccess: true }),
-    onSuccess: (msg) => { if (msg?.success) invalidateAll(); },
+    onSuccess: (msg, vars) => { if (msg?.success && !vars.skipInvalidate) invalidateAll(); },
   });
 
   const bulkAttachMut = useMutation({
@@ -347,9 +347,9 @@ export function useClients() {
   });
 
   const detachMut = useMutation({
-    mutationFn: ({ email, inboundIds }: { email: string; inboundIds: number[] }) =>
+    mutationFn: ({ email, inboundIds }: { email: string; inboundIds: number[]; skipInvalidate?: boolean }) =>
       HttpUtil.post(`/panel/api/clients/${encodeURIComponent(email)}/detach`, { inboundIds }, { ...JSON_HEADERS, silentSuccess: true }),
-    onSuccess: (msg) => { if (msg?.success) invalidateAll(); },
+    onSuccess: (msg, vars) => { if (msg?.success && !vars.skipInvalidate) invalidateAll(); },
   });
 
 
@@ -397,9 +397,9 @@ export function useClients() {
   });
 
   const create = useCallback((payload: unknown) => createMut.mutateAsync(payload), [createMut]);
-  const update = useCallback((email: string, client: unknown) => {
+  const update = useCallback((email: string, client: unknown, opts?: { skipInvalidate?: boolean }) => {
     if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-    return updateMut.mutateAsync({ email, client });
+    return updateMut.mutateAsync({ email, client, skipInvalidate: opts?.skipInvalidate });
   }, [updateMut]);
   const remove = useCallback((email: string, keepTraffic = false) => {
     if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
@@ -425,22 +425,22 @@ export function useClients() {
     if (!Array.isArray(emails) || emails.length === 0) return Promise.resolve(null as unknown as Msg<BulkSetEnableResult>);
     return bulkSetEnableMut.mutateAsync({ emails, enable: false });
   }, [bulkSetEnableMut]);
-  const attach = useCallback((email: string, inboundIds: number[]) => {
+  const attach = useCallback((email: string, inboundIds: number[], opts?: { skipInvalidate?: boolean }) => {
     if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-    return attachMut.mutateAsync({ email, inboundIds });
+    return attachMut.mutateAsync({ email, inboundIds, skipInvalidate: opts?.skipInvalidate });
   }, [attachMut]);
-  const setExternalLinks = useCallback((email: string, externalLinks: ExternalLinkInput[]) => {
+  const setExternalLinks = useCallback((email: string, externalLinks: ExternalLinkInput[], opts?: { skipInvalidate?: boolean }) => {
     if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-    return setExternalLinksMut.mutateAsync({ email, externalLinks });
+    return setExternalLinksMut.mutateAsync({ email, externalLinks, skipInvalidate: opts?.skipInvalidate });
   }, [setExternalLinksMut]);
   const bulkAttach = useCallback((emails: string[], inboundIds: number[]) => {
     if (!Array.isArray(emails) || emails.length === 0) return Promise.resolve(null as unknown as Msg<BulkAttachResult>);
     if (!Array.isArray(inboundIds) || inboundIds.length === 0) return Promise.resolve(null as unknown as Msg<BulkAttachResult>);
     return bulkAttachMut.mutateAsync({ emails, inboundIds });
   }, [bulkAttachMut]);
-  const detach = useCallback((email: string, inboundIds: number[]) => {
+  const detach = useCallback((email: string, inboundIds: number[], opts?: { skipInvalidate?: boolean }) => {
     if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-    return detachMut.mutateAsync({ email, inboundIds });
+    return detachMut.mutateAsync({ email, inboundIds, skipInvalidate: opts?.skipInvalidate });
   }, [detachMut]);
   const bulkDetach = useCallback((emails: string[], inboundIds: number[]) => {
     if (!Array.isArray(emails) || emails.length === 0) return Promise.resolve(null as unknown as Msg<BulkDetachResult>);
@@ -465,28 +465,8 @@ export function useClients() {
 
   const setEnable = useCallback(async (client: ClientRecord, enable: boolean) => {
     if (!client?.email) return null;
-    const full = await hydrate(client.email);
-    const base = full?.client;
-    if (!base) return null;
-    const payload: Record<string, unknown> = {
-      email: base.email,
-      id: base.uuid,
-      password: base.password,
-      auth: base.auth,
-      flow: base.flow || '',
-      security: base.security || 'auto',
-      totalGB: base.totalGB || 0,
-      expiryTime: base.expiryTime || 0,
-      limitIp: base.limitIp || 0,
-      reset: Number(base.reset) || 0,
-      comment: base.comment || '',
-      enable: !!enable,
-    };
-    if (base.reverse?.tag) {
-      payload.reverse = { tag: base.reverse.tag };
-    }
-    return update(client.email, payload);
-  }, [hydrate, update]);
+    return update(client.email, { enable: !!enable });
+  }, [update]);
 
   // WS-driven in-place merges. Page wires these via useWebSocket; the bridge
   // covers coarse 'invalidate' and 'inbounds' events centrally.

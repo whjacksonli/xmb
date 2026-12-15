@@ -23,6 +23,9 @@ func (s *ClientService) UpdateByEmailJSON(inboundSvc *InboundService, email stri
 	if err != nil {
 		return false, err
 	}
+	if len(fields) == 0 {
+		return false, nil
+	}
 	updated := *record.ToClient()
 	if err := json.Unmarshal(body, &updated); err != nil {
 		return false, err
