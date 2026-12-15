@@ -86,6 +86,20 @@ func (j *XrayTrafficJob) Run() {
 	if j.pending != nil || localRunning {
 		sample, needRestart, clientsDisabled = j.pollTraffic(j.xrayService.GetXrayTraffic)
 	}
+	if sample == nil {
+		lcRestart, lcDisabled, lcErr := j.inboundService.MaintainTrafficLifecycle()
+		if lcErr != nil {
+			logger.Warning("periodic traffic lifecycle maintenance failed:", lcErr)
+		} else {
+			if lcDisabled {
+				websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
+				websocket.BroadcastInvalidate(websocket.MessageTypeClients)
+			}
+			if lcRestart {
+				j.xrayService.SetToNeedRestart()
+			}
+		}
+	}
 	nodeTraffics, agentClientDeltas, hasOnlineAgents := j.nodeService.MergedAgentLiveTraffic()
 	if sample == nil && !hasOnlineAgents {
 		return
@@ -250,7 +264,7 @@ func (j *XrayTrafficJob) Run() {
 		}
 		for _, tr := range traffics {
 			if tr != nil && tr.IsInbound && len(tr.Tag) > 4 && tr.Tag[:4] == "fwd-" && (tr.Up > 0 || tr.Down > 0) {
-				(&service.ForwardService{}).BroadcastForwardsIfConnected()
+				service.ScheduleForwardsBroadcastCoalesced()
 				break
 			}
 		}

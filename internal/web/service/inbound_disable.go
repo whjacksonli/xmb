@@ -7,13 +7,11 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
+	"github.com/mhsanaei/3x-ui/v3/internal/database"
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/agenthub"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 
 	"gorm.io/gorm"
@@ -21,54 +19,79 @@ import (
 
 type agentClientDropAction struct {
 	nodeID         int
+	configRev      int64
 	tag            string
 	inboundEnabled bool
 	emails         []string
 }
 
 func (s *InboundService) disableInvalidInboundsWithActions(tx *gorm.DB) (bool, int64, []int, error) {
+	return s.disableInvalidInboundsScopedWithActions(tx, 0, nil, false)
+}
+
+func (s *InboundService) disableInvalidInboundsScopedWithActions(tx *gorm.DB, scopeNodeID int, scopeTags []string, scoped bool) (bool, int64, []int, error) {
+	if scoped && len(scopeTags) == 0 {
+		return false, 0, nil, nil
+	}
 	now := time.Now().Unix() * 1000
 	needRestart := false
 
-	if p != nil {
-		var tags []string
-		err := whereLocalInbound(tx.Table("inbounds").Select("inbounds.tag"), "node_id").
-			Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).
-			Scan(&tags).Error
-		if err != nil {
-			return false, 0, nil, err
-		}
-		_ = s.xrayApi.Init(p.GetAPIPort())
-		for _, tag := range tags {
-			err1 := s.xrayApi.DelInbound(tag)
-			if err1 == nil {
-				logger.Debug("Inbound disabled by api:", tag)
-			} else {
-				logger.Debug("Error in disabling inbound by api:", err1)
-				needRestart = true
+	if !scoped || scopeNodeID <= 0 || scopeNodeID == database.LocalNodeID() {
+		if p != nil {
+			var tags []string
+			lq := whereLocalInbound(tx.Table("inbounds").Select("inbounds.tag"), "node_id").
+				Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true)
+			if scoped {
+				lq = lq.Where("tag IN ?", scopeTags)
 			}
+			err := lq.Scan(&tags).Error
+			if err != nil {
+				return false, 0, nil, err
+			}
+			_ = s.xrayApi.Init(p.GetAPIPort())
+			for _, tag := range tags {
+				err1 := s.xrayApi.DelInbound(tag)
+				if err1 == nil {
+					logger.Debug("Inbound disabled by api:", tag)
+				} else {
+					logger.Debug("Error in disabling inbound by api:", err1)
+					needRestart = true
+				}
+			}
+			s.xrayApi.Close()
 		}
-		s.xrayApi.Close()
 	}
 
-	result := whereLocalInbound(tx.Model(model.Inbound{}), "node_id").
-		Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true).
-		Update("enable", false)
-	if result.Error != nil {
-		return needRestart, 0, nil, result.Error
+	var count int64
+	if !scoped || scopeNodeID <= 0 || scopeNodeID == database.LocalNodeID() {
+		luq := whereLocalInbound(tx.Model(model.Inbound{}), "node_id").
+			Where("((total > 0 and up + down >= total) or (expiry_time > 0 and expiry_time <= ?)) and enable = ?", now, true)
+		if scoped {
+			luq = luq.Where("tag IN ?", scopeTags)
+		}
+		result := luq.Update("enable", false)
+		if result.Error != nil {
+			return needRestart, 0, nil, result.Error
+		}
+		count = result.RowsAffected
 	}
-	count := result.RowsAffected
 
 	type agentInboundRow struct {
 		ID     int `gorm:"column:id"`
 		NodeID int `gorm:"column:node_id"`
 	}
 	var agentRows []agentInboundRow
-	err := tx.Table("inbounds").
+	aq := tx.Table("inbounds").
 		Select("inbounds.id AS id, inbounds.node_id AS node_id").
 		Joins("JOIN nodes ON nodes.id = inbounds.node_id").
-		Where("((inbounds.total > 0 and inbounds.up + inbounds.down >= inbounds.total) or (inbounds.expiry_time > 0 and inbounds.expiry_time <= ?)) and inbounds.enable = ? and nodes.mode <> ? and (nodes.mode = ? or nodes.agent_token_hash <> '')", now, true, "local", "agent").
-		Scan(&agentRows).Error
+		Where("((inbounds.total > 0 and inbounds.up + inbounds.down >= inbounds.total) or (inbounds.expiry_time > 0 and inbounds.expiry_time <= ?)) and inbounds.enable = ? and nodes.mode <> ? and (nodes.mode = ? or nodes.agent_token_hash <> '')", now, true, "local", "agent")
+	if scoped {
+		if scopeNodeID > 0 {
+			aq = aq.Where("inbounds.node_id = ?", scopeNodeID)
+		}
+		aq = aq.Where("inbounds.tag IN ?", scopeTags)
+	}
+	err := aq.Scan(&agentRows).Error
 	if err != nil {
 		return needRestart, count, nil, err
 	}
@@ -184,22 +207,42 @@ func depletedCond(tx *gorm.DB) string {
 func (s *InboundService) disableInvalidClients(tx *gorm.DB) (bool, int64, error) {
 	needRestart, count, drops, err := s.disableInvalidClientsWithActions(tx)
 	if err == nil && len(drops) > 0 {
-		s.dispatchAgentClientDrops(drops)
+		s.enqueueAgentClientDrops(drops)
 	}
 	return needRestart, count, err
 }
 
 func (s *InboundService) disableInvalidClientsWithActions(tx *gorm.DB) (bool, int64, []agentClientDropAction, error) {
+	return s.disableInvalidClientsScopedWithActions(tx, nil, false)
+}
+
+func (s *InboundService) disableInvalidClientsScopedWithActions(tx *gorm.DB, scopeEmails []string, scoped bool) (bool, int64, []agentClientDropAction, error) {
+	if scoped && len(scopeEmails) == 0 {
+		return false, 0, nil, nil
+	}
 	now := time.Now().Unix() * 1000
 	needRestart := false
 	cond := depletedCond(tx)
 
 	var depletedRows []xray.ClientTraffic
-	err := tx.Model(xray.ClientTraffic{}).
-		Where(cond+" AND enable = ?", now, true).
-		Find(&depletedRows).Error
-	if err != nil {
-		return false, 0, nil, err
+	var err error
+	if scoped {
+		for _, batch := range chunkStrings(scopeEmails, sqlInChunk) {
+			var page []xray.ClientTraffic
+			if err := tx.Model(xray.ClientTraffic{}).
+				Where("email IN ? AND "+cond+" AND enable = ?", batch, now, true).
+				Find(&page).Error; err != nil {
+				return false, 0, nil, err
+			}
+			depletedRows = append(depletedRows, page...)
+		}
+	} else {
+		err := tx.Model(xray.ClientTraffic{}).
+			Where(cond+" AND enable = ?", now, true).
+			Find(&depletedRows).Error
+		if err != nil {
+			return false, 0, nil, err
+		}
 	}
 	if len(depletedRows) == 0 {
 		return false, 0, nil, nil
@@ -346,59 +389,26 @@ func (s *InboundService) disableInvalidClientsWithActions(tx *gorm.DB) (bool, in
 	}
 
 	nodeSvc := NodeService{}
-	for _, nodeID := range slices.Sorted(maps.Keys(dirtyAgentNodes)) {
+	dirtyIDs := slices.Sorted(maps.Keys(dirtyAgentNodes))
+	for _, nodeID := range dirtyIDs {
 		if mErr := nodeSvc.MarkNodeDirtyTx(tx, nodeID); mErr != nil {
 			return needRestart, count, nil, mErr
 		}
 	}
+	if len(dirtyIDs) > 0 && len(agentDrops) > 0 {
+		var revRows []model.Node
+		if rErr := tx.Select("id", "config_rev").Where("id IN ?", dirtyIDs).Find(&revRows).Error; rErr == nil {
+			revMap := make(map[int]int64, len(revRows))
+			for _, r := range revRows {
+				revMap[r.Id] = r.ConfigRev
+			}
+			for i := range agentDrops {
+				agentDrops[i].configRev = revMap[agentDrops[i].nodeID]
+			}
+		}
+	}
 
 	return needRestart, count, agentDrops, nil
-}
-
-func (s *InboundService) dispatchAgentClientDrops(actions []agentClientDropAction) {
-	hub := agenthub.GetGlobal()
-	if hub == nil || len(actions) == 0 {
-		return
-	}
-	dropSessions, err := (&SettingService{}).GetRestartXrayOnClientDisable()
-	if err != nil {
-		dropSessions = true
-	}
-
-	byNode := make(map[int][]agentClientDropAction)
-	for _, act := range actions {
-		if act.nodeID > 0 {
-			byNode[act.nodeID] = append(byNode[act.nodeID], act)
-		}
-	}
-
-	var wg sync.WaitGroup
-	for nodeID, nodeActions := range byNode {
-		if !hub.IsOnline(nodeID) {
-			continue
-		}
-		wg.Add(1)
-		go func(nid int, acts []agentClientDropAction) {
-			defer wg.Done()
-			for _, act := range acts {
-				if !act.inboundEnabled || act.tag == "" || len(act.emails) == 0 {
-					continue
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				callErr := hub.Call(ctx, nid, agentproto.MethodDropUsers, agentproto.DropUsersRequest{
-					Tag:          act.tag,
-					Emails:       act.emails,
-					DropSessions: dropSessions,
-				}, nil)
-				cancel()
-				if callErr != nil {
-					logger.Warningf("disableInvalidClients: drop_users on agent node %d (%s) failed: %v", nid, act.tag, callErr)
-				}
-			}
-			hub.TriggerSync(nid)
-		}(nodeID, nodeActions)
-	}
-	wg.Wait()
 }
 
 func (s *InboundService) markClientEnabledInSettings(tx *gorm.DB, inboundID int, email string) error {

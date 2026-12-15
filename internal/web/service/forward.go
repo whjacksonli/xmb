@@ -19,7 +19,6 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/agenthub"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
 )
 
@@ -168,13 +167,14 @@ func (s *ForwardService) List(filter ForwardListFilter) ([]*model.Forward, error
 	db := database.GetDB()
 	var rows []*model.Forward
 	q := db.Model(&model.Forward{})
+	allLoaded := filter.RelayNodeID <= 0
 	if filter.RelayNodeID > 0 {
 		q = q.Where("relay_node_id = ?", filter.RelayNodeID)
 	}
 	if err := q.Order("id DESC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	if err := s.enrichForwards(db, rows); err != nil {
+	if err := s.enrichForwardsScope(db, rows, allLoaded); err != nil {
 		return nil, err
 	}
 	if filter.LandingNodeID > 0 {
@@ -215,28 +215,21 @@ func (s *ForwardService) GetByID(id int) (*model.Forward, error) {
 }
 
 func (s *ForwardService) enrichForwards(db *gorm.DB, rows []*model.Forward) error {
+	return s.enrichForwardsScope(db, rows, false)
+}
+
+func (s *ForwardService) enrichForwardsScope(db *gorm.DB, rows []*model.Forward, allLoaded bool) error {
 	if len(rows) == 0 {
 		return nil
 	}
 
-	const maxForwardChainHops = 16
 	allFwdsByID := make(map[int]*model.Forward, len(rows))
-	hasChained := false
 	for _, r := range rows {
 		allFwdsByID[r.Id] = r
-		if r.TargetForwardID != nil && *r.TargetForwardID > 0 {
-			hasChained = true
-		}
 	}
-	if hasChained {
-		var allRows []model.Forward
-		if err := db.Find(&allRows).Error; err == nil {
-			for i := range allRows {
-				item := &allRows[i]
-				if _, exists := allFwdsByID[item.Id]; !exists {
-					allFwdsByID[item.Id] = item
-				}
-			}
+	if !allLoaded {
+		if err := loadMissingForwardChainHops(db, allFwdsByID); err != nil {
+			return err
 		}
 	}
 
@@ -398,10 +391,17 @@ func (s *ForwardService) enrichForwards(db *gorm.DB, rows []*model.Forward) erro
 				}
 			}
 		} else if r.TargetForwardID != nil && *r.TargetForwardID > 0 {
-			next := allFwdsByID[*r.TargetForwardID]
-			if next == nil {
-				r.UpstreamBrokenReason = "关联的下一跳转发规则已被删除"
+			chain := walkForwardChain(r, func(fid int) *model.Forward {
+				return allFwdsByID[fid]
+			})
+			if len(chain.Hops) < 2 {
+				if chain.Cycle {
+					r.UpstreamBrokenReason = "转发链路存在环路"
+				} else {
+					r.UpstreamBrokenReason = "关联的下一跳转发规则已被删除"
+				}
 			} else {
+				next := chain.Hops[1]
 				r.TargetForwardListenPort = next.ListenPort
 				r.TargetForwardRemark = strings.TrimSpace(next.Remark)
 				if r.TargetForwardRemark == "" {
@@ -413,14 +413,7 @@ func (s *ForwardService) enrichForwards(db *gorm.DB, rows []*model.Forward) erro
 					r.LandingCountryCode = nextNode.CountryCode
 				}
 
-				visited := map[int]bool{r.Id: true}
-				step := next
-				for depth := 0; depth < maxForwardChainHops && step != nil; depth++ {
-					if visited[step.Id] {
-						r.UpstreamBrokenReason = "转发链路存在环路"
-						break
-					}
-					visited[step.Id] = true
+				for _, step := range chain.Hops[1:] {
 					stepNode := nodesByID[step.RelayNodeID]
 					stepNodeName := nodeDisplay(step.RelayNodeID)
 					hopNames = append(hopNames, stepNodeName)
@@ -443,74 +436,73 @@ func (s *ForwardService) enrichForwards(db *gorm.DB, rows []*model.Forward) erro
 							r.UpstreamBrokenReason = fmt.Sprintf("下游转发 %s:%d 因超额或到期已自动停用", stepNodeName, step.ListenPort)
 						}
 					}
+				}
 
-					if step.TargetForwardID != nil && *step.TargetForwardID > 0 {
-						nextStep := allFwdsByID[*step.TargetForwardID]
-						if nextStep == nil {
-							if r.UpstreamBrokenReason == "" {
-								r.UpstreamBrokenReason = "下游关联的转发规则已被删除"
-							}
-							break
-						}
-						step = nextStep
-						continue
+				if chain.Cycle {
+					r.UpstreamBrokenReason = "转发链路存在环路"
+				} else if chain.MissingTargetFwdID > 0 {
+					if r.UpstreamBrokenReason == "" {
+						r.UpstreamBrokenReason = "下游关联的转发规则已被删除"
 					}
-					if step.TargetInboundID != nil && *step.TargetInboundID > 0 {
-						ib := inboundsByID[*step.TargetInboundID]
-						if ib == nil {
+				} else if chain.DepthExceeded {
+					if r.UpstreamBrokenReason == "" {
+						r.UpstreamBrokenReason = "转发链路跳数超出上限"
+					}
+				} else if chain.TerminalInboundID > 0 {
+					ib := inboundsByID[chain.TerminalInboundID]
+					if ib == nil {
+						if r.UpstreamBrokenReason == "" {
+							r.UpstreamBrokenReason = "末端落地入站已被删除"
+						}
+					} else {
+						r.TerminalInboundID = ib.Id
+						r.TargetInboundRemark = ib.Remark
+						if r.TargetInboundRemark == "" {
+							r.TargetInboundRemark = ib.Tag
+						}
+						r.TargetInboundProtocol = string(ib.Protocol)
+						termNID := localID
+						if ib.NodeID != nil && *ib.NodeID > 0 {
+							termNID = *ib.NodeID
+						}
+						r.TerminalNodeID = termNID
+						termNode := nodesByID[termNID]
+						if termNode != nil {
+							r.TerminalNodeName = termNode.Name
 							if r.UpstreamBrokenReason == "" {
-								r.UpstreamBrokenReason = "末端落地入站已被删除"
-							}
-						} else {
-							r.TerminalInboundID = ib.Id
-							r.TargetInboundRemark = ib.Remark
-							if r.TargetInboundRemark == "" {
-								r.TargetInboundRemark = ib.Tag
-							}
-							r.TargetInboundProtocol = string(ib.Protocol)
-							termNID := localID
-							if ib.NodeID != nil && *ib.NodeID > 0 {
-								termNID = *ib.NodeID
-							}
-							r.TerminalNodeID = termNID
-							termNode := nodesByID[termNID]
-							if termNode != nil {
-								r.TerminalNodeName = termNode.Name
-								if r.UpstreamBrokenReason == "" {
-									if !termNode.Enable {
-										r.UpstreamBrokenReason = fmt.Sprintf("末端节点 %s 已停用", termNode.Name)
-									} else if termNode.QuotaExceeded {
-										r.UpstreamBrokenReason = fmt.Sprintf("末端节点 %s 月流量超额已暂停", termNode.Name)
-									}
+								if !termNode.Enable {
+									r.UpstreamBrokenReason = fmt.Sprintf("末端节点 %s 已停用", termNode.Name)
+								} else if termNode.QuotaExceeded {
+									r.UpstreamBrokenReason = fmt.Sprintf("末端节点 %s 月流量超额已暂停", termNode.Name)
 								}
 							}
-							if !ib.Enable && r.UpstreamBrokenReason == "" {
-								r.UpstreamBrokenReason = fmt.Sprintf("末端落地入站 %s 已停用", r.TargetInboundRemark)
-							}
-							disp := landingDisplay(termNode, ib)
-							if disp != "" {
-								hopNames = append(hopNames, disp)
-							}
-							if isExternalRelay && !hasDownstreamSample {
-								r.DownstreamUp = ib.Up
-								r.DownstreamDown = ib.Down
-								r.DownstreamSource = disp
-								hasDownstreamSample = true
-							}
 						}
-						break
+						if !ib.Enable && r.UpstreamBrokenReason == "" {
+							r.UpstreamBrokenReason = fmt.Sprintf("末端落地入站 %s 已停用", r.TargetInboundRemark)
+						}
+						disp := landingDisplay(termNode, ib)
+						if disp != "" {
+							hopNames = append(hopNames, disp)
+						}
+						if isExternalRelay && !hasDownstreamSample {
+							r.DownstreamUp = ib.Up
+							r.DownstreamDown = ib.Down
+							r.DownstreamSource = disp
+							hasDownstreamSample = true
+						}
 					}
-					if strings.TrimSpace(step.ExternalLink) != "" {
-						if parsed, pErr := ParseExternalProxyURI(step.ExternalLink); pErr == nil {
+				} else {
+					last := chain.Hops[len(chain.Hops)-1]
+					if chain.TerminalExternalFwd != nil {
+						if parsed, pErr := ParseExternalProxyURI(chain.TerminalExternalFwd.ExternalLink); pErr == nil {
 							r.TerminalExternalProtocol = parsed.Protocol
 						}
 					}
-					if strings.TrimSpace(step.Remark) != "" {
-						hopNames = append(hopNames, strings.TrimSpace(step.Remark))
-					} else if strings.TrimSpace(step.TargetHost) != "" && step.TargetPort > 0 {
-						hopNames = append(hopNames, fmt.Sprintf("%s:%d", step.TargetHost, step.TargetPort))
+					if strings.TrimSpace(last.Remark) != "" {
+						hopNames = append(hopNames, strings.TrimSpace(last.Remark))
+					} else if strings.TrimSpace(last.TargetHost) != "" && last.TargetPort > 0 {
+						hopNames = append(hopNames, fmt.Sprintf("%s:%d", last.TargetHost, last.TargetPort))
 					}
-					break
 				}
 			}
 		} else {
@@ -1015,9 +1007,39 @@ func (s *ForwardService) Create(ctx context.Context, in ForwardFormInput) (*mode
 	if err != nil {
 		return nil, err
 	}
-	s.BroadcastForwardsIfConnected()
-	nodeSvc.BroadcastNodesIfConnected()
+	BroadcastNodesAndForwardsIfConnected()
 	return created, nil
+}
+
+func forwardRuntimeNetwork(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	switch v {
+	case "tcp", "udp", "tcp,udp":
+		return v
+	default:
+		return "tcp,udp"
+	}
+}
+
+func forwardRuntimeChanged(before, after *model.Forward) bool {
+	if before == nil || after == nil {
+		return true
+	}
+	if before.RelayNodeID != after.RelayNodeID {
+		return true
+	}
+	wasActive := before.IsActive()
+	nowActive := after.IsActive()
+	if wasActive != nowActive {
+		return true
+	}
+	if !wasActive && !nowActive {
+		return false
+	}
+	return before.ListenPort != after.ListenPort ||
+		forwardRuntimeNetwork(before.Network) != forwardRuntimeNetwork(after.Network) ||
+		before.TargetHost != after.TargetHost ||
+		before.TargetPort != after.TargetPort
 }
 
 func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput) (*model.Forward, error) {
@@ -1037,6 +1059,7 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 
 	oldRelayNodeID := existing.RelayNodeID
 	wasActive := existing.IsActive()
+	runtimeChanged := forwardRuntimeChanged(&existing, prepared)
 	nodeSvc := &NodeService{}
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
@@ -1064,6 +1087,9 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 		if uErr := tx.Model(&model.Forward{}).Where("id = ?", id).Updates(updates).Error; uErr != nil {
 			return uErr
 		}
+		if !runtimeChanged {
+			return nil
+		}
 		if oldRelayNodeID != prepared.RelayNodeID {
 			if mErr := nodeSvc.MarkNodeDirtyTx(tx, oldRelayNodeID); mErr != nil {
 				return mErr
@@ -1074,38 +1100,45 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 		return nil, err
 	}
 
-	if oldRelayNodeID != prepared.RelayNodeID {
-		ClearForwardProbeHistory(id)
-		if wasActive {
-			s.applyRelayInboundDelete(ctx, oldRelayNodeID, existing.InboundTag())
+	if runtimeChanged {
+		if oldRelayNodeID != prepared.RelayNodeID {
+			ClearForwardProbeHistory(id)
+			if wasActive {
+				s.applyRelayInboundDelete(ctx, oldRelayNodeID, existing.InboundTag())
+			} else {
+				s.syncRelayProbesOnly(ctx, oldRelayNodeID)
+			}
+			if prepared.IsActive() {
+				s.applyRelayInboundUpsert(ctx, prepared.RelayNodeID, prepared)
+			} else {
+				s.syncRelayProbesOnly(ctx, prepared.RelayNodeID)
+			}
 		} else {
-			s.syncRelayProbesOnly(ctx, oldRelayNodeID)
-		}
-		if prepared.IsActive() {
-			s.applyRelayInboundUpsert(ctx, prepared.RelayNodeID, prepared)
-		} else {
-			s.syncRelayProbesOnly(ctx, prepared.RelayNodeID)
-		}
-	} else {
-		if prepared.IsActive() {
-			s.applyRelayInboundUpdate(ctx, prepared.RelayNodeID, existing.InboundTag(), prepared)
-		} else if wasActive {
-			s.applyRelayInboundDelete(ctx, prepared.RelayNodeID, existing.InboundTag())
-		} else {
-			s.syncRelayProbesOnly(ctx, prepared.RelayNodeID)
+			if prepared.IsActive() {
+				s.applyRelayInboundUpdate(ctx, prepared.RelayNodeID, existing.InboundTag(), prepared)
+			} else if wasActive {
+				s.applyRelayInboundDelete(ctx, prepared.RelayNodeID, existing.InboundTag())
+			} else {
+				s.syncRelayProbesOnly(ctx, prepared.RelayNodeID)
+			}
 		}
 	}
 
 	if oldRelayNodeID != prepared.RelayNodeID || existing.ListenPort != prepared.ListenPort {
-		SyncDependentForwardsEndpoint(ctx, id, prepared.RelayNodeID, prepared.ListenPort)
+		if syncErr := SyncDependentForwardsEndpoint(ctx, id, prepared.RelayNodeID, prepared.ListenPort); syncErr != nil {
+			logger.Warningf("forward: cascade dependent forwards endpoint for %d failed: %v", id, syncErr)
+		}
 	}
 
 	updated, err := s.GetByID(id)
 	if err != nil {
 		return nil, err
 	}
-	s.BroadcastForwardsIfConnected()
-	nodeSvc.BroadcastNodesIfConnected()
+	if runtimeChanged {
+		BroadcastNodesAndForwardsIfConnected()
+	} else {
+		s.BroadcastForwardsIfConnected()
+	}
 	return updated, nil
 }
 
@@ -1130,8 +1163,7 @@ func (s *ForwardService) Delete(ctx context.Context, id int) error {
 	} else {
 		s.syncRelayProbesOnly(ctx, existing.RelayNodeID)
 	}
-	s.BroadcastForwardsIfConnected()
-	nodeSvc.BroadcastNodesIfConnected()
+	BroadcastNodesAndForwardsIfConnected()
 	return nil
 }
 
@@ -1175,8 +1207,7 @@ func (s *ForwardService) SetEnable(ctx context.Context, id int, enable bool) (*m
 	if err != nil {
 		return nil, err
 	}
-	s.BroadcastForwardsIfConnected()
-	nodeSvc.BroadcastNodesIfConnected()
+	BroadcastNodesAndForwardsIfConnected()
 	return updated, nil
 }
 
@@ -1218,8 +1249,11 @@ func (s *ForwardService) ResetTraffic(ctx context.Context, id int) (*model.Forwa
 	if err != nil {
 		return nil, err
 	}
-	s.BroadcastForwardsIfConnected()
-	nodeSvc.BroadcastNodesIfConnected()
+	if nowActive != wasActive {
+		BroadcastNodesAndForwardsIfConnected()
+	} else {
+		s.BroadcastForwardsIfConnected()
+	}
 	return updated, nil
 }
 
@@ -1267,17 +1301,48 @@ func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*Forwar
 		}
 		db := database.GetDB()
 		nowMs := time.Now().UnixMilli()
+		nodeSvc := &NodeService{}
+		dirtyNodes := make(map[int]struct{})
+		localID := database.LocalNodeID()
+		var localOps []localRelayForwardOp
+
+		var existingRows []model.Forward
+		if err := db.Where("id IN ?", in.Ids).Find(&existingRows).Error; err != nil {
+			return nil, err
+		}
+		byID := make(map[int]model.Forward, len(existingRows))
+		relayIDSet := make(map[int]struct{}, len(existingRows))
+		for _, r := range existingRows {
+			byID[r.Id] = r
+			relayIDSet[r.RelayNodeID] = struct{}{}
+		}
+		externalNodes := make(map[int]bool, len(relayIDSet))
+		if len(relayIDSet) > 0 {
+			rIDs := make([]int, 0, len(relayIDSet))
+			for rid := range relayIDSet {
+				rIDs = append(rIDs, rid)
+			}
+			var rNodes []model.Node
+			if err := db.Select("id", "mode").Where("id IN ?", rIDs).Find(&rNodes).Error; err == nil {
+				for _, rn := range rNodes {
+					if rn.IsExternal() {
+						externalNodes[rn.Id] = true
+					}
+				}
+			}
+		}
+
 		for _, id := range in.Ids {
-			var f model.Forward
-			if err := db.Where("id = ?", id).First(&f).Error; err != nil {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: err.Error()})
+			f, ok := byID[id]
+			if !ok {
+				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: gorm.ErrRecordNotFound.Error()})
 				continue
 			}
-			var relayNode model.Node
-			if err := db.Select("id", "mode").Where("id = ?", f.RelayNodeID).First(&relayNode).Error; err == nil && relayNode.IsExternal() {
+			if externalNodes[f.RelayNodeID] {
 				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: "自定义前置机不支持流量额度与到期时间"})
 				continue
 			}
+			wasActive := f.IsActive()
 			nextTotal := f.TotalBytes
 			if in.AddBytes > 0 {
 				if nextTotal > 0 {
@@ -1291,33 +1356,50 @@ func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*Forwar
 				base := max(nowMs, f.ExpiryTime)
 				nextExpiry = base + int64(in.AddDays)*86400000
 			}
-			en := f.Enable
-			forceSub := f.ForceDirectSub
-			hostCustom := f.TargetHostCustom
-			sortIdx := f.SubSortIndex
-			if _, err := s.Update(ctx, id, ForwardFormInput{
-				RelayNodeID:      f.RelayNodeID,
-				ListenPort:       f.ListenPort,
-				Network:          f.Network,
-				TargetInboundID:  f.TargetInboundID,
-				TargetForwardID:  f.TargetForwardID,
-				TargetHost:       f.TargetHost,
-				TargetPort:       f.TargetPort,
-				TargetHostCustom: &hostCustom,
-				ExternalLink:     f.ExternalLink,
-				SubRemark:        f.SubRemark,
-				SubSortIndex:     &sortIdx,
-				Remark:           f.Remark,
-				ClientID:         f.ClientID,
-				TotalBytes:       nextTotal,
-				ExpiryTime:       nextExpiry,
-				Enable:           &en,
-				ForceDirectSub:   &forceSub,
-			}); err != nil {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: err.Error()})
+			nextAutoDisabled := shouldAutoDisableForward(nextTotal, f.Up, f.Down, nextExpiry, nowMs)
+			f.TotalBytes = nextTotal
+			f.ExpiryTime = nextExpiry
+			f.AutoDisabled = nextAutoDisabled
+			nowActive := f.IsActive()
+			stateChanged := wasActive != nowActive
+
+			if txErr := db.Transaction(func(tx *gorm.DB) error {
+				if uErr := tx.Model(&model.Forward{}).Where("id = ?", id).Updates(map[string]any{
+					"total_bytes":   nextTotal,
+					"expiry_time":   nextExpiry,
+					"auto_disabled": nextAutoDisabled,
+					"updated_at":    nowMs,
+				}).Error; uErr != nil {
+					return uErr
+				}
+				if stateChanged {
+					return nodeSvc.MarkNodeDirtyTx(tx, f.RelayNodeID)
+				}
+				return nil
+			}); txErr != nil {
+				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: txErr.Error()})
 				continue
 			}
+
+			if stateChanged {
+				dirtyNodes[f.RelayNodeID] = struct{}{}
+				if localID > 0 && f.RelayNodeID == localID {
+					if nowActive {
+						fCopy := f
+						localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
+					} else {
+						localOps = append(localOps, localRelayForwardOp{delTag: f.InboundTag()})
+					}
+				}
+			}
 			res.Updated++
+		}
+
+		if len(dirtyNodes) > 0 {
+			s.syncBatchRelayChanges(ctx, dirtyNodes, localOps)
+			BroadcastNodesAndForwardsIfConnected()
+		} else if res.Updated > 0 {
+			s.BroadcastForwardsIfConnected()
 		}
 		return res, nil
 
@@ -1462,20 +1544,23 @@ func (s *ForwardService) ReconcileQuotas(ctx context.Context) (int, int, error) 
 		return 0, 0, err
 	}
 
+	localID := database.LocalNodeID()
+	localOps := make([]localRelayForwardOp, 0)
 	for i := range toDisable {
-		if toDisable[i].Enable {
-			s.applyRelayInboundDelete(ctx, toDisable[i].RelayNodeID, toDisable[i].InboundTag())
+		if toDisable[i].Enable && localID > 0 && toDisable[i].RelayNodeID == localID {
+			localOps = append(localOps, localRelayForwardOp{delTag: toDisable[i].InboundTag()})
 		}
 	}
 	for i := range toRestore {
 		toRestore[i].AutoDisabled = false
-		if toRestore[i].Enable {
-			s.applyRelayInboundUpsert(ctx, toRestore[i].RelayNodeID, &toRestore[i])
+		if toRestore[i].Enable && localID > 0 && toRestore[i].RelayNodeID == localID {
+			restoredCopy := toRestore[i]
+			localOps = append(localOps, localRelayForwardOp{upsert: &restoredCopy})
 		}
 	}
+	s.syncBatchRelayChanges(ctx, dirtyNodes, localOps)
 
-	s.BroadcastForwardsIfConnected()
-	nodeSvc.BroadcastNodesIfConnected()
+	BroadcastNodesAndForwardsIfConnected()
 	return len(toDisable), len(toRestore), nil
 }
 
@@ -1486,49 +1571,34 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 		return nil, err
 	}
 
-	const maxHops = 16
-	hops := []model.Forward{fwd}
-	visited := map[int]bool{fwd.Id: true}
-	var terminalInboundID int
-	var terminalExternalFwd *model.Forward
-	var scopedClientID *int
-	if fwd.ClientID != nil && *fwd.ClientID > 0 {
-		cid := *fwd.ClientID
-		scopedClientID = &cid
+	fwdsByID := map[int]*model.Forward{fwd.Id: &fwd}
+	if err := loadMissingForwardChainHops(db, fwdsByID); err != nil {
+		return nil, err
+	}
+	chain := walkForwardChain(&fwd, func(fid int) *model.Forward {
+		return fwdsByID[fid]
+	})
+	if chain.Cycle || chain.DepthExceeded || chain.MissingTargetFwdID > 0 {
+		return []ForwardShareLink{}, nil
 	}
 
-	curr := fwd
-	for depth := 0; depth < maxHops; depth++ {
-		if curr.TargetInboundID != nil && *curr.TargetInboundID > 0 {
-			terminalInboundID = *curr.TargetInboundID
-			break
-		}
-		if curr.TargetForwardID != nil && *curr.TargetForwardID > 0 {
-			nextID := *curr.TargetForwardID
-			if visited[nextID] {
+	hops := make([]model.Forward, len(chain.Hops))
+	var scopedClientID *int
+	for i, h := range chain.Hops {
+		hops[i] = *h
+		if h.ClientID != nil && *h.ClientID > 0 {
+			if scopedClientID != nil && *scopedClientID != *h.ClientID {
 				return []ForwardShareLink{}, nil
 			}
-			visited[nextID] = true
-			var nextFwd model.Forward
-			if err := db.Where("id = ?", nextID).First(&nextFwd).Error; err != nil {
-				return []ForwardShareLink{}, nil
-			}
-			if nextFwd.ClientID != nil && *nextFwd.ClientID > 0 {
-				if scopedClientID != nil && *scopedClientID != *nextFwd.ClientID {
-					return []ForwardShareLink{}, nil
-				}
-				cid := *nextFwd.ClientID
-				scopedClientID = &cid
-			}
-			hops = append(hops, nextFwd)
-			curr = nextFwd
-			continue
+			cid := *h.ClientID
+			scopedClientID = &cid
 		}
-		if strings.TrimSpace(curr.ExternalLink) != "" {
-			termCopy := curr
-			terminalExternalFwd = &termCopy
-		}
-		break
+	}
+	terminalInboundID := chain.TerminalInboundID
+	var terminalExternalFwd *model.Forward
+	if chain.TerminalExternalFwd != nil {
+		termCopy := *chain.TerminalExternalFwd
+		terminalExternalFwd = &termCopy
 	}
 
 	if terminalInboundID <= 0 && terminalExternalFwd == nil {
@@ -1729,15 +1799,7 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 }
 
 func (s *ForwardService) BroadcastForwardsIfConnected() {
-	if !websocket.HasClients() {
-		return
-	}
-	list, err := s.List(ForwardListFilter{})
-	if err != nil {
-		return
-	}
-	websocket.BroadcastForwards(list)
-	BroadcastAlertsIfConnected()
+	FlushPanelBroadcastNow(panelBroadcastForwards | panelBroadcastAlerts)
 }
 
 func (s *ForwardService) applyRelayInboundUpsert(ctx context.Context, relayNodeID int, fwd *model.Forward) {
@@ -1842,13 +1904,109 @@ func (s *ForwardService) markRelayNodeHotSynced(nodeID int, rev int64, dirtyAt i
 		appliedRev = rev
 	}
 	db := database.GetDB()
-	_ = db.Model(&model.Node{}).Where("id = ?", nodeID).Updates(map[string]any{
-		"applied_rev": appliedRev,
-		"last_error":  "",
-	}).Error
+	_ = db.Model(&model.Node{}).
+		Where("id = ? AND COALESCE(applied_rev, 0) <= ?", nodeID, appliedRev).
+		Updates(map[string]any{
+			"applied_rev": appliedRev,
+			"last_error":  "",
+		}).Error
 	_ = db.Model(&model.Node{}).
 		Where("id = ? AND config_dirty_at = ? AND config_rev = ?", nodeID, dirtyAt, rev).
 		Update("config_dirty", false).Error
+}
+
+type localRelayForwardOp struct {
+	upsert *model.Forward
+	delTag string
+}
+
+func (s *ForwardService) syncBatchRelayChanges(ctx context.Context, dirtyRelayNodeIDs map[int]struct{}, localOps []localRelayForwardOp) {
+	if len(dirtyRelayNodeIDs) == 0 {
+		return
+	}
+	nodeSvc := &NodeService{}
+	hub := agenthub.GetGlobal()
+	for relayNodeID := range dirtyRelayNodeIDs {
+		node, err := nodeSvc.GetById(relayNodeID)
+		if err != nil || node == nil || node.IsExternal() {
+			continue
+		}
+		if node.IsLocal() {
+			s.applyLocalMasterForwardBatch(node.Id, localOps)
+			continue
+		}
+		if hub != nil && hub.IsOnline(relayNodeID) {
+			if syncErr := nodeSvc.SyncAgentNode(ctx, relayNodeID); syncErr != nil {
+				logger.Warningf("forward: batch sync_config on node %d failed: %v", relayNodeID, syncErr)
+			}
+		}
+	}
+}
+
+func (s *ForwardService) applyLocalMasterForwardBatch(localNodeID int, ops []localRelayForwardOp) {
+	db := database.GetDB()
+	_ = db.Model(&model.Node{}).Where("id = ?", localNodeID).Updates(map[string]any{
+		"applied_rev":  gorm.Expr("config_rev"),
+		"config_dirty": false,
+	}).Error
+	if len(ops) == 0 {
+		return
+	}
+	hasUpsert := false
+	for _, op := range ops {
+		if op.upsert != nil {
+			hasUpsert = true
+			break
+		}
+	}
+	proc := currentXrayProcess()
+	if proc == nil || !proc.IsRunning() {
+		if hasUpsert {
+			(&XrayService{}).SetToNeedRestart()
+			go s.ProbeLocalRelayForwards(context.Background())
+		}
+		return
+	}
+	var api xray.XrayAPI
+	if initErr := api.Init(proc.GetAPIPort()); initErr != nil {
+		(&XrayService{}).SetToNeedRestart()
+		return
+	}
+	defer api.Close()
+
+	fullCfg, cfgErr := (&XrayService{}).GetXrayConfig()
+	if hasUpsert && cfgErr == nil && fullCfg != nil && len(fullCfg.RouterConfig) > 0 {
+		_ = api.ApplyRoutingConfig(fullCfg.RouterConfig)
+	}
+	needRestart := false
+	for _, op := range ops {
+		if op.delTag != "" {
+			if delErr := api.DelInbound(op.delTag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
+				needRestart = true
+			}
+		}
+		if op.upsert != nil {
+			rawIb, mErr := json.Marshal(op.upsert.GenXrayInboundConfig())
+			if mErr != nil {
+				needRestart = true
+				continue
+			}
+			_ = api.DelInbound(op.upsert.InboundTag())
+			if addErr := api.AddInbound(rawIb); addErr != nil {
+				logger.Warning("local forward batch AddInbound failed, scheduling xray restart:", addErr)
+				needRestart = true
+			}
+		}
+	}
+	if !hasUpsert && cfgErr == nil && fullCfg != nil && len(fullCfg.RouterConfig) > 0 {
+		_ = api.ApplyRoutingConfig(fullCfg.RouterConfig)
+	}
+	if needRestart {
+		(&XrayService{}).SetToNeedRestart()
+	}
+	if hasUpsert {
+		go s.ProbeLocalRelayForwards(context.Background())
+	}
 }
 
 func (s *ForwardService) applyLocalMasterForwardUpsert(localNodeID int, fwd *model.Forward) {
@@ -1916,13 +2074,13 @@ func (s *ForwardService) applyLocalMasterForwardDelete(localNodeID int, tag stri
 	}
 }
 
-func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, newPublicHost string) {
+func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, newPublicHost string) error {
 	if landingNodeID <= 0 || strings.TrimSpace(newPublicHost) == "" {
-		return
+		return nil
 	}
 	normHost, err := normalizeForwardTargetHost(newPublicHost)
 	if err != nil {
-		return
+		return nil
 	}
 	db := database.GetDB()
 	var inboundIDs []int
@@ -1932,13 +2090,17 @@ func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, n
 	} else {
 		q = q.Where("node_id = ?", landingNodeID)
 	}
-	_ = q.Where("share_addr_strategy <> 'custom' OR share_addr = ''").Pluck("id", &inboundIDs).Error
+	if err := q.Where("share_addr_strategy <> 'custom' OR share_addr = ''").Pluck("id", &inboundIDs).Error; err != nil {
+		return err
+	}
 
 	var relayFwdIDs []int
-	_ = db.Model(&model.Forward{}).Select("id").Where("relay_node_id = ?", landingNodeID).Pluck("id", &relayFwdIDs).Error
+	if err := db.Model(&model.Forward{}).Select("id").Where("relay_node_id = ?", landingNodeID).Pluck("id", &relayFwdIDs).Error; err != nil {
+		return err
+	}
 
 	if len(inboundIDs) == 0 && len(relayFwdIDs) == 0 {
-		return
+		return nil
 	}
 
 	var forwards []model.Forward
@@ -1951,8 +2113,11 @@ func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, n
 	default:
 		fq = fq.Where("target_forward_id IN ?", relayFwdIDs)
 	}
-	if err := fq.Find(&forwards).Error; err != nil || len(forwards) == 0 {
-		return
+	if err := fq.Find(&forwards).Error; err != nil {
+		return err
+	}
+	if len(forwards) == 0 {
+		return nil
 	}
 	fwdIDs := make([]int, 0, len(forwards))
 	dirtyRelays := make(map[int]struct{})
@@ -1962,7 +2127,7 @@ func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, n
 	}
 	nodeSvc := &NodeService{}
 	fwdSvc := &ForwardService{}
-	_ = db.Transaction(func(tx *gorm.DB) error {
+	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Forward{}).Where("id IN ?", fwdIDs).Updates(map[string]any{
 			"target_host": normHost,
 			"updated_at":  time.Now().UnixMilli(),
@@ -1975,24 +2140,31 @@ func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, n
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	localID := database.LocalNodeID()
+	localOps := make([]localRelayForwardOp, 0)
 	for i := range forwards {
 		forwards[i].TargetHost = normHost
-		if forwards[i].IsActive() {
-			fwdSvc.applyRelayInboundUpdate(ctx, forwards[i].RelayNodeID, forwards[i].InboundTag(), &forwards[i])
+		if forwards[i].IsActive() && localID > 0 && forwards[i].RelayNodeID == localID {
+			fCopy := forwards[i]
+			localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
 		}
 	}
+	fwdSvc.syncBatchRelayChanges(ctx, dirtyRelays, localOps)
 	fwdSvc.BroadcastForwardsIfConnected()
+	return nil
 }
 
-func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, newRelayNodeID int, newListenPort int) {
+func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, newRelayNodeID int, newListenPort int) error {
 	if targetForwardID <= 0 || newRelayNodeID <= 0 || newListenPort < 1 || newListenPort > 65535 {
-		return
+		return nil
 	}
 	db := database.GetDB()
 	var relayNode model.Node
 	if err := db.Where("id = ?", newRelayNodeID).First(&relayNode).Error; err != nil {
-		return
+		return err
 	}
 	rawHost := relayNode.EffectivePublicHost()
 	normHost := ""
@@ -2003,8 +2175,11 @@ func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, new
 	}
 
 	var dependents []model.Forward
-	if err := db.Where("target_forward_id = ?", targetForwardID).Find(&dependents).Error; err != nil || len(dependents) == 0 {
-		return
+	if err := db.Where("target_forward_id = ?", targetForwardID).Find(&dependents).Error; err != nil {
+		return err
+	}
+	if len(dependents) == 0 {
+		return nil
 	}
 	toUpdate := make([]model.Forward, 0, len(dependents))
 	for _, dep := range dependents {
@@ -2019,12 +2194,12 @@ func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, new
 		}
 	}
 	if len(toUpdate) == 0 {
-		return
+		return nil
 	}
 	nodeSvc := &NodeService{}
 	fwdSvc := &ForwardService{}
 	dirtyRelays := make(map[int]struct{})
-	_ = db.Transaction(func(tx *gorm.DB) error {
+	if err := db.Transaction(func(tx *gorm.DB) error {
 		nowMs := time.Now().UnixMilli()
 		for _, dep := range toUpdate {
 			if err := tx.Model(&model.Forward{}).Where("id = ?", dep.Id).Updates(map[string]any{
@@ -2042,36 +2217,46 @@ func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, new
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	localID := database.LocalNodeID()
+	localOps := make([]localRelayForwardOp, 0)
 	for i := range toUpdate {
-		if toUpdate[i].IsActive() {
-			fwdSvc.applyRelayInboundUpdate(ctx, toUpdate[i].RelayNodeID, toUpdate[i].InboundTag(), &toUpdate[i])
+		if toUpdate[i].IsActive() && localID > 0 && toUpdate[i].RelayNodeID == localID {
+			fCopy := toUpdate[i]
+			localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
 		}
 	}
+	fwdSvc.syncBatchRelayChanges(ctx, dirtyRelays, localOps)
 	fwdSvc.BroadcastForwardsIfConnected()
+	return nil
 }
 
-func SyncInboundForwardsTargetPort(ctx context.Context, inboundID int, newPort int) {
+func SyncInboundForwardsTargetPort(ctx context.Context, inboundID int, newPort int) error {
 	if inboundID <= 0 || newPort < 1 || newPort > 65535 {
-		return
+		return nil
 	}
 	db := database.GetDB()
 	var forwards []model.Forward
-	if err := db.Where("target_inbound_id = ? AND target_port <> ?", inboundID, newPort).Find(&forwards).Error; err != nil || len(forwards) == 0 {
-		return
+	if err := db.Where("target_inbound_id = ? AND target_port <> ?", inboundID, newPort).Find(&forwards).Error; err != nil {
+		return err
+	}
+	if len(forwards) == 0 {
+		return nil
 	}
 	nodeSvc := &NodeService{}
 	fwdSvc := &ForwardService{}
 	dirtyRelays := make(map[int]struct{})
-	_ = db.Transaction(func(tx *gorm.DB) error {
+	for _, f := range forwards {
+		dirtyRelays[f.RelayNodeID] = struct{}{}
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.Forward{}).Where("target_inbound_id = ?", inboundID).Updates(map[string]any{
 			"target_port": newPort,
 			"updated_at":  time.Now().UnixMilli(),
 		}).Error; err != nil {
 			return err
-		}
-		for _, f := range forwards {
-			dirtyRelays[f.RelayNodeID] = struct{}{}
 		}
 		for rid := range dirtyRelays {
 			if err := nodeSvc.MarkNodeDirtyTx(tx, rid); err != nil {
@@ -2079,12 +2264,19 @@ func SyncInboundForwardsTargetPort(ctx context.Context, inboundID int, newPort i
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	localID := database.LocalNodeID()
+	localOps := make([]localRelayForwardOp, 0)
 	for i := range forwards {
 		forwards[i].TargetPort = newPort
-		if forwards[i].IsActive() {
-			fwdSvc.applyRelayInboundUpdate(ctx, forwards[i].RelayNodeID, forwards[i].InboundTag(), &forwards[i])
+		if forwards[i].IsActive() && localID > 0 && forwards[i].RelayNodeID == localID {
+			fCopy := forwards[i]
+			localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
 		}
 	}
+	fwdSvc.syncBatchRelayChanges(ctx, dirtyRelays, localOps)
 	fwdSvc.BroadcastForwardsIfConnected()
+	return nil
 }

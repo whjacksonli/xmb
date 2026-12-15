@@ -64,6 +64,7 @@ func StartTrafficWriter() {
 	twCancel = cancel
 	twDone = done
 
+	StartAgentDropDispatcher()
 	go runTrafficWriter(ctx, queue, bgQueue, done)
 }
 
@@ -82,6 +83,8 @@ func StopTrafficWriter() {
 	twMu.Unlock()
 
 	<-done
+
+	StopAgentDropDispatcher()
 
 	twMu.Lock()
 	if twDone == done {

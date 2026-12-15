@@ -148,7 +148,7 @@ func RecordForwardProbes(nodeID int, results []agentproto.ProbeResultItem) []For
 
 	if len(snapshots) > 0 && websocket.HasClients() {
 		websocket.BroadcastForwardProbes(snapshots)
-		BroadcastAlertsIfConnected()
+		ScheduleAlertsBroadcastCoalesced()
 	}
 	return snapshots
 }

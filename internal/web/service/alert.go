@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
+	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 )
 
 type PanelAlert struct {
@@ -26,11 +26,6 @@ func (s *AlertService) List(now time.Time) ([]PanelAlert, error) {
 	if db == nil {
 		return []PanelAlert{}, nil
 	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	nowMs := now.UnixMilli()
-
 	nodes, err := (&NodeService{}).GetAll()
 	if err != nil {
 		return nil, err
@@ -38,6 +33,33 @@ func (s *AlertService) List(now time.Time) ([]PanelAlert, error) {
 	forwards, err := (&ForwardService{}).List(ForwardListFilter{})
 	if err != nil {
 		return nil, err
+	}
+	return s.ListWithSnapshots(now, nodes, forwards)
+}
+
+func (s *AlertService) ListWithSnapshots(now time.Time, nodes []*model.Node, forwards []*model.Forward) ([]PanelAlert, error) {
+	db := database.GetDB()
+	if db == nil {
+		return []PanelAlert{}, nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowMs := now.UnixMilli()
+
+	if nodes == nil {
+		var err error
+		nodes, err = (&NodeService{}).GetAll()
+		if err != nil {
+			return nil, err
+		}
+	}
+	if forwards == nil {
+		var err error
+		forwards, err = (&ForwardService{}).List(ForwardListFilter{})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	var dangerAlerts []PanelAlert
@@ -285,12 +307,5 @@ func (s *AlertService) List(now time.Time) ([]PanelAlert, error) {
 }
 
 func BroadcastAlertsIfConnected() {
-	if !websocket.HasClients() {
-		return
-	}
-	alerts, err := (&AlertService{}).List(time.Now())
-	if err != nil {
-		return
-	}
-	websocket.BroadcastAlerts(alerts)
+	FlushPanelBroadcastNow(panelBroadcastAlerts)
 }

@@ -1,10 +1,14 @@
 package service
 
 import (
+	"context"
 	"encoding/base64"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"gorm.io/gorm"
 
 	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
 	"github.com/mhsanaei/3x-ui/v3/internal/xray"
@@ -122,6 +126,136 @@ func TestSubServiceResolveMultiNodeAndUserinfo(t *testing.T) {
 	if _, err := subSvc.Resolve("nonexistent-token", "master.example.com"); !IsSubNotFound(err) {
 		t.Fatalf("expected IsSubNotFound for unknown token, got %v", err)
 	}
+}
+
+func TestSubServiceFailsClosedOnDependencyQueryErrorsAndAllowsDirectWhenNoForwardsExist(t *testing.T) {
+	db := initTrafficTestDB(t)
+	inboundSvc := &InboundService{}
+	clientSvc := &ClientService{}
+	fwdSvc := &ForwardService{}
+	subSvc := &SubService{}
+
+	relayNode := &model.Node{
+		Name:       "HK-Entry",
+		Address:    "hk-entry.example.com",
+		PublicHost: "hk-entry.example.com",
+		Enable:     true,
+		Mode:       "agent",
+	}
+	landingNode := &model.Node{
+		Name:       "JP-Secret-Landing",
+		Address:    "jp-secret-direct.example.com",
+		PublicHost: "jp-secret-direct.example.com",
+		Enable:     true,
+		Mode:       "agent",
+	}
+	if err := db.Create(relayNode).Error; err != nil {
+		t.Fatalf("create relay node: %v", err)
+	}
+	if err := db.Create(landingNode).Error; err != nil {
+		t.Fatalf("create landing node: %v", err)
+	}
+
+	clients := []model.Client{
+		{
+			Email:      "protected@x",
+			ID:         "11111111-2222-3333-4444-555555555555",
+			SubID:      "protectedsub1234",
+			Flow:       "xtls-rprx-vision",
+			TotalGB:    0,
+			ExpiryTime: 0,
+			Enable:     true,
+		},
+	}
+	landingNID := landingNode.Id
+	landingIb := &model.Inbound{
+		UserId:         1,
+		NodeID:         &landingNID,
+		Tag:            "jp-vless",
+		Remark:         "JP-Direct",
+		Enable:         true,
+		Port:           443,
+		Protocol:       model.VLESS,
+		SubSortIndex:   1,
+		Settings:       `{"clients":` + extractClientsArrayJSON(t, clientsSettings(t, clients)) + `,"decryption":"none"}`,
+		StreamSettings: `{"network":"tcp","security":"none"}`,
+	}
+	if err := db.Create(landingIb).Error; err != nil {
+		t.Fatalf("create landing inbound: %v", err)
+	}
+	if err := inboundSvc.clientService.SyncInbound(nil, landingIb.Id, clients); err != nil {
+		t.Fatalf("sync landing inbound: %v", err)
+	}
+	if err := clientSvc.SetExternalLinksByEmail("protected@x", []ExternalLinkInput{
+		{Kind: "link", Value: "vless://11111111-2222-3333-4444-555555555555@ext.example.com:443?security=none#ExtNode", Remark: "ExtNode"},
+	}); err != nil {
+		t.Fatalf("SetExternalLinksByEmail: %v", err)
+	}
+
+	ibID := landingIb.Id
+	createdFwd, err := fwdSvc.Create(context.Background(), ForwardFormInput{
+		RelayNodeID:     relayNode.Id,
+		ListenPort:      31001,
+		Network:         "tcp,udp",
+		TargetInboundID: &ibID,
+		Remark:          "HK-to-JP",
+	})
+	if err != nil {
+		t.Fatalf("create forward: %v", err)
+	}
+
+	baselineRes, err := subSvc.Resolve("protectedsub1234", "panel.example.com:2053")
+	if err != nil {
+		t.Fatalf("baseline Resolve: %v", err)
+	}
+	baselineDecoded, _ := base64.StdEncoding.DecodeString(baselineRes.Body)
+	if strings.Contains(string(baselineDecoded), "jp-secret-direct.example.com") {
+		t.Fatalf("baseline subscription leaked direct landing host: %s", string(baselineDecoded))
+	}
+	if !strings.Contains(string(baselineDecoded), "hk-entry.example.com:31001") {
+		t.Fatalf("baseline subscription missing relay host: %s", string(baselineDecoded))
+	}
+
+	for _, table := range []string{"forwards", "nodes", "client_external_links"} {
+		t.Run("query failure on "+table+" returns non-404 error instead of partial or direct links", func(t *testing.T) {
+			cbName := "test:fail_sub_query_" + table
+			injectedErr := errors.New("injected db query error on " + table)
+			if err := db.Callback().Query().Before("gorm:query").Register(cbName, func(tx *gorm.DB) {
+				if tx.Statement != nil && tx.Statement.Table == table {
+					_ = tx.AddError(injectedErr)
+				}
+			}); err != nil {
+				t.Fatalf("register query callback: %v", err)
+			}
+			defer func() {
+				_ = db.Callback().Query().Remove(cbName)
+			}()
+
+			if res, rErr := subSvc.Resolve("protectedsub1234", "panel.example.com:2053"); !errors.Is(rErr, injectedErr) {
+				t.Fatalf("expected injected error on %s, got res=%+v err=%v", table, res, rErr)
+			} else if IsSubNotFound(rErr) {
+				t.Fatalf("DB failure on %s must not be classified as 404 not found", table)
+			}
+
+			if items, pErr := subSvc.PreviewByEmail("protected@x", "panel.example.com:2053"); !errors.Is(pErr, injectedErr) {
+				t.Fatalf("expected PreviewByEmail to fail on %s error, got items=%+v err=%v", table, items, pErr)
+			}
+		})
+	}
+
+	t.Run("genuinely empty forwards outputs direct landing link normally", func(t *testing.T) {
+		if err := fwdSvc.Delete(context.Background(), createdFwd.Id); err != nil {
+			t.Fatalf("delete forward: %v", err)
+		}
+		directRes, err := subSvc.Resolve("protectedsub1234", "panel.example.com:2053")
+		if err != nil {
+			t.Fatalf("Resolve without forwards: %v", err)
+		}
+		directDecoded, _ := base64.StdEncoding.DecodeString(directRes.Body)
+		if !strings.Contains(string(directDecoded), "jp-secret-direct.example.com:443") {
+			t.Fatalf("expected direct landing host when no forwards exist, got: %s", string(directDecoded))
+		}
+	})
 }
 
 func extractClientsArrayJSON(t *testing.T, settingsJSON string) string {

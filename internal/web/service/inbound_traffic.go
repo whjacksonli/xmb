@@ -22,20 +22,43 @@ import (
 )
 
 func (s *InboundService) AddTraffic(inboundTraffics []*xray.Traffic, clientTraffics []*xray.ClientTraffic) (bool, bool, error) {
-	return s.addTraffic(func(tx *gorm.DB) error {
-		return s.accountInboundTraffic(tx, inboundTraffics, clientTraffics)
+	return s.addTrafficWithMaintenance(func(tx *gorm.DB) (bool, error) {
+		return true, s.accountInboundTraffic(tx, inboundTraffics, clientTraffics)
+	}, s.maintainTrafficLocked)
+}
+
+func (s *InboundService) MaintainTrafficLifecycle() (needRestart bool, clientsDisabled bool, err error) {
+	err = submitTrafficWriteBackground(func() error {
+		var inner error
+		needRestart, clientsDisabled, inner = s.maintainTrafficLocked()
+		return inner
 	})
+	return
 }
 
 func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
+	return s.addTrafficWithMaintenance(func(tx *gorm.DB) (bool, error) {
+		return true, account(tx)
+	}, s.maintainTrafficLocked)
+}
+
+func (s *InboundService) addTrafficWithMaintenance(account func(*gorm.DB) (bool, error), maintain func() (bool, bool, error)) (needRestart bool, clientsDisabled bool, err error) {
 	committed := false
+	applied := false
 	err = submitTrafficWriteBackground(func() error {
-		if err := database.GetDB().Transaction(account); err != nil {
+		if err := database.GetDB().Transaction(func(tx *gorm.DB) error {
+			var txErr error
+			applied, txErr = account(tx)
+			return txErr
+		}); err != nil {
 			return err
 		}
 		committed = true
+		if !applied || maintain == nil {
+			return nil
+		}
 		var inner error
-		needRestart, clientsDisabled, inner = s.maintainTrafficLocked()
+		needRestart, clientsDisabled, inner = maintain()
 		return inner
 	})
 	if err != nil && committed {
@@ -56,6 +79,17 @@ func (s *InboundService) accountInboundTraffic(tx *gorm.DB, inboundTraffics []*x
 }
 
 func (s *InboundService) maintainTrafficLocked() (bool, bool, error) {
+	return s.maintainTrafficWithScopeLocked(0, nil, nil, false)
+}
+
+func (s *InboundService) maintainScopedAgentTrafficLocked(nodeID int, tags []string, emails []string) (bool, bool, error) {
+	if len(tags) == 0 && len(emails) == 0 {
+		return false, false, nil
+	}
+	return s.maintainTrafficWithScopeLocked(nodeID, tags, emails, true)
+}
+
+func (s *InboundService) maintainTrafficWithScopeLocked(scopeNodeID int, scopeTags []string, scopeEmails []string, scoped bool) (bool, bool, error) {
 	var (
 		needRestart          bool
 		disabledClientsCount int64
@@ -65,7 +99,7 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, error) {
 	)
 	err := database.GetDB().Transaction(func(tx *gorm.DB) error {
 		var err error
-		needRestart0, count, renewNodes, err := s.autoRenewClientsWithActions(tx)
+		needRestart0, count, renewNodes, err := s.autoRenewClientsScopedWithActions(tx, scopeEmails, scoped)
 		if err != nil {
 			return fmt.Errorf("renew clients: %w", err)
 		}
@@ -74,7 +108,7 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, error) {
 			logger.Debugf("%v clients renewed", count)
 		}
 
-		needRestart1, count, drops, err := s.disableInvalidClientsWithActions(tx)
+		needRestart1, count, drops, err := s.disableInvalidClientsScopedWithActions(tx, scopeEmails, scoped)
 		if err != nil {
 			return fmt.Errorf("disable invalid clients: %w", err)
 		}
@@ -84,7 +118,7 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, error) {
 			disabledClientsCount = count
 		}
 
-		needRestart2, count, disabledNodes, err := s.disableInvalidInboundsWithActions(tx)
+		needRestart2, count, disabledNodes, err := s.disableInvalidInboundsScopedWithActions(tx, scopeNodeID, scopeTags, scoped)
 		if err != nil {
 			return fmt.Errorf("disable invalid inbounds: %w", err)
 		}
@@ -100,7 +134,7 @@ func (s *InboundService) maintainTrafficLocked() (bool, bool, error) {
 		return false, false, err
 	}
 	if len(agentClientDrops) > 0 {
-		s.dispatchAgentClientDrops(agentClientDrops)
+		s.enqueueAgentClientDrops(agentClientDrops)
 	}
 	if hub := agenthub.GetGlobal(); hub != nil {
 		for _, nodeID := range renewedAgentNodes {
@@ -434,21 +468,43 @@ func (s *InboundService) autoRenewClients(tx *gorm.DB) (bool, int64, error) {
 }
 
 func (s *InboundService) autoRenewClientsWithActions(tx *gorm.DB) (bool, int64, []int, error) {
+	return s.autoRenewClientsScopedWithActions(tx, nil, false)
+}
+
+func (s *InboundService) autoRenewClientsScopedWithActions(tx *gorm.DB, scopeEmails []string, scoped bool) (bool, int64, []int, error) {
+	if scoped && len(scopeEmails) == 0 {
+		return false, 0, nil, nil
+	}
 	var traffics []*xray.ClientTraffic
 	now := time.Now().Unix() * 1000
 	var err, err1 error
 
-	err = tx.Model(xray.ClientTraffic{}).
-		Where("reset > 0 and expiry_time > 0 and expiry_time <= ?", now).
-		Where("email IN (?)", tx.Table("client_inbounds ci").
-			Select("c.email").
-			Joins("JOIN clients c ON c.id = ci.client_id").
-			Joins("JOIN inbounds i ON i.id = ci.inbound_id").
-			Joins("LEFT JOIN nodes n ON n.id = i.node_id").
-			Where("i.node_id IS NULL OR n.mode IN ? OR n.agent_token_hash <> ''", []string{"local", "agent"})).
-		Find(&traffics).Error
-	if err != nil {
-		return false, 0, nil, err
+	attachedSubQuery := tx.Table("client_inbounds ci").
+		Select("c.email").
+		Joins("JOIN clients c ON c.id = ci.client_id").
+		Joins("JOIN inbounds i ON i.id = ci.inbound_id").
+		Joins("LEFT JOIN nodes n ON n.id = i.node_id").
+		Where("i.node_id IS NULL OR n.mode IN ? OR n.agent_token_hash <> ''", []string{"local", "agent"})
+
+	if scoped {
+		for _, batch := range chunkStrings(scopeEmails, sqlInChunk) {
+			var page []*xray.ClientTraffic
+			if qErr := tx.Model(xray.ClientTraffic{}).
+				Where("email IN ? and reset > 0 and expiry_time > 0 and expiry_time <= ?", batch, now).
+				Where("email IN (?)", attachedSubQuery).
+				Find(&page).Error; qErr != nil {
+				return false, 0, nil, qErr
+			}
+			traffics = append(traffics, page...)
+		}
+	} else {
+		err = tx.Model(xray.ClientTraffic{}).
+			Where("reset > 0 and expiry_time > 0 and expiry_time <= ?", now).
+			Where("email IN (?)", attachedSubQuery).
+			Find(&traffics).Error
+		if err != nil {
+			return false, 0, nil, err
+		}
 	}
 	if len(traffics) == 0 {
 		return false, 0, nil, nil
