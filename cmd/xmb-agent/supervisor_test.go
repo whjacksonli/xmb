@@ -327,3 +327,154 @@ func TestWithLocalAPIInboundReplacesNullBlocks(t *testing.T) {
 		t.Fatalf("expected non-null policy block, got %q (%v)", string(runtimeCfg.Policy), err)
 	}
 }
+
+func writeFakeXrayBinary(t *testing.T, dir string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell mock xray binary requires unix")
+	}
+	binPath := filepath.Join(dir, "mock-xray")
+	script := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"Xray 25.3.6 (Xray, Penetrates Everything.)\"\n  exit 0\nfi\nif [ \"$2\" = \"-test\" ]; then\n  exit 0\nfi\ntrap 'exit 0' TERM INT\nsleep 30 &\nwait $!\n"
+	if err := os.WriteFile(binPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write mock xray binary: %v", err)
+	}
+	return binPath
+}
+
+func TestBootstrapRecoversFromLastGoodOrResetsAppliedRevOnMissingOrCorruptConfig(t *testing.T) {
+	t.Run("missing config without backup resets persisted appliedRev to zero", func(t *testing.T) {
+		dir := t.TempDir()
+		xrayBin := writeFakeXrayBinary(t, dir)
+		cfgPath := filepath.Join(dir, "config.json")
+		statePath := filepath.Join(dir, "state.json")
+
+		initialState := PersistedState{NodeGuid: "guid-missing", AppliedRev: 12}
+		if err := atomicWriteJSON(statePath, initialState, 0o600); err != nil {
+			t.Fatalf("write state.json: %v", err)
+		}
+
+		sup := NewXraySupervisor(&AgentConfig{
+			XrayBin:        xrayBin,
+			AssetDir:       dir,
+			XrayConfigPath: cfgPath,
+			StatePath:      statePath,
+		}, initialState)
+		t.Cleanup(sup.Stop)
+
+		if err := sup.Bootstrap(context.Background()); err != nil {
+			t.Fatalf("Bootstrap: %v", err)
+		}
+
+		_, appliedRev, _, _, _, tags := sup.SnapshotStatus()
+		if appliedRev != 0 {
+			t.Fatalf("expected in-memory appliedRev reset to 0, got %d", appliedRev)
+		}
+		if len(tags) != 0 {
+			t.Fatalf("expected 0 business tags on default bootstrap config, got %v", tags)
+		}
+
+		rawState, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatalf("read state.json: %v", err)
+		}
+		var diskState PersistedState
+		if err := json.Unmarshal(rawState, &diskState); err != nil {
+			t.Fatalf("unmarshal state.json: %v", err)
+		}
+		if diskState.AppliedRev != 0 || diskState.NodeGuid != "guid-missing" {
+			t.Fatalf("expected persisted appliedRev=0 and preserved guid, got %+v", diskState)
+		}
+	})
+
+	t.Run("corrupt config without backup preserves corrupt file and resets appliedRev", func(t *testing.T) {
+		dir := t.TempDir()
+		xrayBin := writeFakeXrayBinary(t, dir)
+		cfgPath := filepath.Join(dir, "config.json")
+		statePath := filepath.Join(dir, "state.json")
+
+		brokenRaw := []byte("{broken-json-payload")
+		if err := os.WriteFile(cfgPath, brokenRaw, 0o600); err != nil {
+			t.Fatalf("write corrupt config: %v", err)
+		}
+		initialState := PersistedState{NodeGuid: "guid-corrupt", AppliedRev: 19}
+		if err := atomicWriteJSON(statePath, initialState, 0o600); err != nil {
+			t.Fatalf("write state.json: %v", err)
+		}
+
+		sup := NewXraySupervisor(&AgentConfig{
+			XrayBin:        xrayBin,
+			AssetDir:       dir,
+			XrayConfigPath: cfgPath,
+			StatePath:      statePath,
+		}, initialState)
+		t.Cleanup(sup.Stop)
+
+		if err := sup.Bootstrap(context.Background()); err != nil {
+			t.Fatalf("Bootstrap: %v", err)
+		}
+
+		preserved, err := os.ReadFile(corruptConfigBackupPath(cfgPath))
+		if err != nil {
+			t.Fatalf("expected corrupt config preserved for diagnosis: %v", err)
+		}
+		if string(preserved) != string(brokenRaw) {
+			t.Fatalf("corrupt backup mismatch: got %q, want %q", string(preserved), string(brokenRaw))
+		}
+
+		_, appliedRev, _, _, _, _ := sup.SnapshotStatus()
+		if appliedRev != 0 {
+			t.Fatalf("expected appliedRev reset to 0 after corrupt fallback, got %d", appliedRev)
+		}
+	})
+
+	t.Run("corrupt config with valid last-good backup restores business inbounds and keeps appliedRev", func(t *testing.T) {
+		dir := t.TempDir()
+		xrayBin := writeFakeXrayBinary(t, dir)
+		cfgPath := filepath.Join(dir, "config.json")
+		statePath := filepath.Join(dir, "state.json")
+
+		goodCfg := defaultBootstrapXrayConfig()
+		goodCfg.InboundConfigs = []xray.InboundConfig{
+			{
+				Tag:      "n2-vless-443",
+				Port:     24443,
+				Protocol: "vless",
+				Settings: json_util.RawMessage(`{"clients":[],"decryption":"none"}`),
+			},
+		}
+		if err := atomicWriteJSON(lastGoodConfigPath(cfgPath), goodCfg, 0o600); err != nil {
+			t.Fatalf("write last-good backup: %v", err)
+		}
+		if err := os.WriteFile(cfgPath, []byte("{corrupt"), 0o600); err != nil {
+			t.Fatalf("write corrupt config: %v", err)
+		}
+
+		initialState := PersistedState{NodeGuid: "guid-recover", AppliedRev: 27}
+		if err := atomicWriteJSON(statePath, initialState, 0o600); err != nil {
+			t.Fatalf("write state.json: %v", err)
+		}
+
+		sup := NewXraySupervisor(&AgentConfig{
+			XrayBin:        xrayBin,
+			AssetDir:       dir,
+			XrayConfigPath: cfgPath,
+			StatePath:      statePath,
+		}, initialState)
+		t.Cleanup(sup.Stop)
+
+		if err := sup.Bootstrap(context.Background()); err != nil {
+			t.Fatalf("Bootstrap: %v", err)
+		}
+
+		_, appliedRev, _, _, _, tags := sup.SnapshotStatus()
+		if appliedRev != 27 {
+			t.Fatalf("expected appliedRev=27 preserved on backup recovery, got %d", appliedRev)
+		}
+		if len(tags) != 1 || tags[0] != "n2-vless-443" {
+			t.Fatalf("expected business inbound n2-vless-443 restored, got %v", tags)
+		}
+		if _, err := os.Stat(corruptConfigBackupPath(cfgPath)); err != nil {
+			t.Fatalf("expected corrupt file preserved even when recovered from backup: %v", err)
+		}
+	})
+}

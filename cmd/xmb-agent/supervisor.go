@@ -168,16 +168,50 @@ func (s *XraySupervisor) Bootstrap(ctx context.Context) error {
 
 	loaded, err := readConfigFromDisk(s.configPath)
 	if err != nil || loaded == nil {
-		loaded = defaultBootstrapXrayConfig()
-		runtimeCfg := s.withLocalAPIInbound(loaded)
-		if err := atomicWriteJSON(s.configPath, runtimeCfg, 0o600); err != nil {
-			return err
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			if corruptPath := corruptConfigBackupPath(s.configPath); corruptPath != "" {
+				_ = preserveCorruptConfigFile(s.configPath, corruptPath)
+				s.logRing.AppendLine(fmt.Sprintf("%s [Warning] [xmb-agent] invalid xray config preserved at %s: %v", time.Now().Format("2006/01/02 15:04:05"), corruptPath, err))
+			}
+		}
+		var recovered *xray.Config
+		if bp := lastGoodConfigPath(s.configPath); bp != "" {
+			if bakCfg, bakErr := readConfigFromDisk(bp); bakErr == nil && bakCfg != nil {
+				recovered = stripAPIInbound(bakCfg)
+			}
+		}
+		if recovered != nil {
+			loaded = recovered
+			runtimeCfg := s.withLocalAPIInbound(loaded)
+			if err := atomicWriteJSON(s.configPath, runtimeCfg, 0o600); err != nil {
+				return err
+			}
+			s.logRing.AppendLine(fmt.Sprintf("%s [Warning] [xmb-agent] restored xray config from %s", time.Now().Format("2006/01/02 15:04:05"), lastGoodConfigPath(s.configPath)))
+		} else {
+			loaded = defaultBootstrapXrayConfig()
+			runtimeCfg := s.withLocalAPIInbound(loaded)
+			if err := atomicWriteJSON(s.configPath, runtimeCfg, 0o600); err != nil {
+				return err
+			}
+			if s.state.AppliedRev != 0 {
+				s.state.AppliedRev = 0
+				if s.statePath != "" {
+					if stErr := atomicWriteJSON(s.statePath, s.state, 0o600); stErr != nil {
+						return stErr
+					}
+				}
+			}
 		}
 	} else {
 		loaded = stripAPIInbound(loaded)
 		runtimeCfg := s.withLocalAPIInbound(loaded)
 		if err := atomicWriteJSON(s.configPath, runtimeCfg, 0o600); err != nil {
 			return err
+		}
+		if bp := lastGoodConfigPath(s.configPath); bp != "" {
+			if _, statErr := os.Stat(bp); errors.Is(statErr, os.ErrNotExist) && (len(loaded.InboundConfigs) > 0 || s.state.AppliedRev > 0) {
+				s.saveLastGoodConfigLocked(runtimeCfg)
+			}
 		}
 	}
 	s.desiredConfig = loaded
@@ -274,6 +308,11 @@ func (s *XraySupervisor) ApplySyncConfig(req agentproto.SyncConfigRequest) (*age
 		if s.statePath != "" {
 			_ = atomicWriteJSON(s.statePath, s.state, 0o600)
 		}
+		if bp := lastGoodConfigPath(s.configPath); bp != "" {
+			if _, statErr := os.Stat(bp); errors.Is(statErr, os.ErrNotExist) {
+				s.saveLastGoodConfigLocked(s.withLocalAPIInbound(cleanCfg))
+			}
+		}
 		return &agentproto.SyncConfigResult{
 			AppliedRev:  s.state.AppliedRev,
 			InboundTags: s.currentTagsLocked(),
@@ -306,6 +345,7 @@ func (s *XraySupervisor) ApplySyncConfig(req agentproto.SyncConfigRequest) (*age
 			return nil, err
 		}
 	}
+	s.saveLastGoodConfigLocked(runtimeCfg)
 	s.state.AppliedRev = req.ConfigRev
 	if s.statePath != "" {
 		_ = atomicWriteJSON(s.statePath, s.state, 0o600)
@@ -370,6 +410,7 @@ func (s *XraySupervisor) AddInbound(req agentproto.InboundMutationRequest) (int6
 			return 0, err
 		}
 	}
+	s.saveLastGoodConfigLocked(runtimeCfg)
 	if req.Probes != nil {
 		s.setProbesLocked(*req.Probes)
 	}
@@ -422,6 +463,7 @@ func (s *XraySupervisor) DelInbound(req agentproto.DelInboundRequest) (int64, er
 			if rErr := s.restartLocked(); rErr != nil {
 				return 0, rErr
 			}
+			s.saveLastGoodConfigLocked(runtimeCfg)
 			if req.ConfigRev > 0 {
 				s.state.AppliedRev = req.ConfigRev
 			}
@@ -432,6 +474,7 @@ func (s *XraySupervisor) DelInbound(req agentproto.DelInboundRequest) (int64, er
 		}
 	}
 	s.desiredConfig = base
+	s.saveLastGoodConfigLocked(runtimeCfg)
 	if req.ConfigRev > 0 {
 		s.state.AppliedRev = req.ConfigRev
 	}
@@ -502,6 +545,7 @@ func (s *XraySupervisor) UpdateInbound(req agentproto.UpdateInboundRequest) (int
 			return 0, err
 		}
 	}
+	s.saveLastGoodConfigLocked(runtimeCfg)
 	if req.Probes != nil {
 		s.setProbesLocked(*req.Probes)
 	}
@@ -1192,6 +1236,7 @@ func (s *XraySupervisor) mutateStoredInboundClientLocked(tag, email string, repl
 	if err := atomicWriteJSON(s.configPath, runtimeCfg, 0o600); err != nil {
 		return err
 	}
+	s.saveLastGoodConfigLocked(runtimeCfg)
 	s.desiredConfig = base
 	return nil
 }
@@ -1895,14 +1940,52 @@ func canonicalJSON(v any) string {
 	return string(norm)
 }
 
+func lastGoodConfigPath(configPath string) string {
+	if strings.TrimSpace(configPath) == "" {
+		return ""
+	}
+	return configPath + ".last-good"
+}
+
+func corruptConfigBackupPath(configPath string) string {
+	if strings.TrimSpace(configPath) == "" {
+		return ""
+	}
+	return configPath + ".corrupt"
+}
+
+func preserveCorruptConfigFile(srcPath, dstPath string) error {
+	raw, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(dstPath, raw, 0o600)
+}
+
+func (s *XraySupervisor) saveLastGoodConfigLocked(cfg *xray.Config) {
+	if cfg == nil {
+		return
+	}
+	if bp := lastGoodConfigPath(s.configPath); bp != "" {
+		_ = atomicWriteJSON(bp, cfg, 0o600)
+	}
+}
+
 func readConfigFromDisk(path string) (*xray.Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, errors.New("empty xray config file")
+	}
 	var cfg xray.Config
-	if err := json.Unmarshal(raw, &cfg); err != nil {
+	if err := json.Unmarshal(trimmed, &cfg); err != nil {
 		return nil, err
+	}
+	if isEmptyRawJSON(cfg.OutboundConfigs) && isEmptyRawJSON(cfg.API) && len(cfg.InboundConfigs) == 0 {
+		return nil, errors.New("incomplete xray config object")
 	}
 	return &cfg, nil
 }
