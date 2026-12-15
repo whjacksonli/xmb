@@ -25,10 +25,6 @@ type agentClientDropAction struct {
 	emails         []string
 }
 
-func (s *InboundService) disableInvalidInboundsWithActions(tx *gorm.DB) (bool, int64, []int, error) {
-	return s.disableInvalidInboundsScopedWithActions(tx, 0, nil, false)
-}
-
 func (s *InboundService) disableInvalidInboundsScopedWithActions(tx *gorm.DB, scopeNodeID int, scopeTags []string, scoped bool) (bool, int64, []int, error) {
 	if scoped && len(scopeTags) == 0 {
 		return false, 0, nil, nil

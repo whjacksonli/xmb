@@ -292,6 +292,15 @@ func TestResolveAgentEndpointsAndInstallCommand(t *testing.T) {
 			c.directHost = "agent-direct.example.com"
 			c.connectMode = "direct"
 		})
+		allSetting, err := settingSvc.GetAllSetting()
+		if err != nil {
+			t.Fatalf("GetAllSetting: %v", err)
+		}
+		allSetting.AgentAutoUpgrade = false
+		if err := settingSvc.UpdateAllSetting(allSetting); err != nil {
+			t.Fatalf("disable auto upgrade for endpoint test: %v", err)
+		}
+
 		prov, err := nodeSvc.CreateAgentNode(NodeFormInput{Name: "n-old-208"}, "xmb.example.com", true)
 		if err != nil {
 			t.Fatalf("CreateAgentNode: %v", err)
@@ -343,7 +352,13 @@ func TestResolveAgentEndpointsAndInstallCommand(t *testing.T) {
 					var req agentproto.UpdateMasterEndpointsRequest
 					_ = json.Unmarshal(env.Payload, &req)
 					resBytes, _ := json.Marshal(agentproto.UpdateMasterEndpointsResult{ActiveMasterURL: req.MasterURL})
-					_ = conn.WriteJSON(agentproto.Envelope{Kind: agentproto.KindResponse, ID: env.ID, OK: true, Payload: resBytes})
+					_ = conn.WriteJSON(agentproto.Envelope{
+						Version: agentproto.ProtocolVersion,
+						Kind:    agentproto.KindResponse,
+						ID:      env.ID,
+						OK:      true,
+						Payload: resBytes,
+					})
 				}
 			}
 		}()

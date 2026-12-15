@@ -36,12 +36,6 @@ func (s *InboundService) MaintainTrafficLifecycle() (needRestart bool, clientsDi
 	return
 }
 
-func (s *InboundService) addTraffic(account func(*gorm.DB) error) (needRestart bool, clientsDisabled bool, err error) {
-	return s.addTrafficWithMaintenance(func(tx *gorm.DB) (bool, error) {
-		return true, account(tx)
-	}, s.maintainTrafficLocked)
-}
-
 func (s *InboundService) addTrafficWithMaintenance(account func(*gorm.DB) (bool, error), maintain func() (bool, bool, error)) (needRestart bool, clientsDisabled bool, err error) {
 	committed := false
 	applied := false

@@ -212,7 +212,13 @@ func TestNodeDeleteWithOptionsCascadeCleansInboundsForwardsAndSyncsUpstream(t *t
 				syncPayloads = append(syncPayloads, append(json.RawMessage(nil), env.Payload...))
 				syncMu.Unlock()
 				resBytes, _ := json.Marshal(agentproto.SyncConfigResult{AppliedRev: req.ConfigRev, XrayState: "running"})
-				_ = conn.WriteJSON(agentproto.Envelope{Kind: agentproto.KindResponse, ID: env.ID, OK: true, Payload: resBytes})
+				_ = conn.WriteJSON(agentproto.Envelope{
+					Version: agentproto.ProtocolVersion,
+					Kind:    agentproto.KindResponse,
+					ID:      env.ID,
+					OK:      true,
+					Payload: resBytes,
+				})
 			}
 		}
 	}()

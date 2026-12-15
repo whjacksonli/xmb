@@ -131,7 +131,7 @@ func TestClientListPagedSQLMatchesInMemoryAndBoundsQueries(t *testing.T) {
 		}
 	}
 
-	inboundSvc.RefreshLocalOnlineClients([]string{"user_001@example.com", "user_002@example.com", "user_005@example.com"}, []string{"local-vless"})
+	onlines := []string{"user_001@example.com", "user_002@example.com", "user_005@example.com"}
 	onlineSet := map[string]struct{}{
 		"user_001@example.com": {},
 		"user_002@example.com": {},
@@ -163,7 +163,6 @@ func TestClientListPagedSQLMatchesInMemoryAndBoundsQueries(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			onlines := inboundSvc.GetOnlineClients()
 			sqlRes, err := clientSvc.listPagedSQL(db, tc.params.Page, tc.params.PageSize, tc.params, onlines, onlineSet, nowMs, expireDiffMs, trafficDiffBytes)
 			if err != nil {
 				t.Fatalf("listPagedSQL: %v", err)

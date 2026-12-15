@@ -147,6 +147,7 @@ func TestTrafficWriterDecoupledFromSlowRemoteDropAndReverifiesRenewedClient(t *t
 					}
 				}
 				_ = c.WriteJSON(agentproto.Envelope{
+					Version: agentproto.ProtocolVersion,
 					ID:      env.ID,
 					Kind:    agentproto.KindResponse,
 					OK:      true,

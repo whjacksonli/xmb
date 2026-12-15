@@ -172,6 +172,7 @@ func TestForwardBatchSyncCoalescesPerRelayNodeAndHandlesDisconnectAndTxFailure(t
 						XrayState:  "running",
 					})
 					_ = conn.WriteJSON(agentproto.Envelope{
+						Version: agentproto.ProtocolVersion,
 						ID:      env.ID,
 						Kind:    agentproto.KindResponse,
 						OK:      true,
@@ -180,6 +181,7 @@ func TestForwardBatchSyncCoalescesPerRelayNodeAndHandlesDisconnectAndTxFailure(t
 				} else {
 					resBytes, _ := json.Marshal(agentproto.MutationResult{AppliedRev: lastAppliedRev.Load()})
 					_ = conn.WriteJSON(agentproto.Envelope{
+						Version: agentproto.ProtocolVersion,
 						ID:      env.ID,
 						Kind:    agentproto.KindResponse,
 						OK:      true,
