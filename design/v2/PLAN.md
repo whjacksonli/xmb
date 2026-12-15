@@ -241,5 +241,21 @@ flowchart LR
 - ✅ **修复 `DomainValidatorMiddleware` 拦截 `agentDirectHost` 导致 403**：
   - 当系统设置了 `webDomain` 时，`DomainValidatorMiddleware` 在 Agent WebSocket 路径上必须放行已配置的 `agentDirectHost`（以及 `publicBaseURL` 的主机名），确保面板设置访问域名限制的同时，Agent 通过灰云直连域名或对外地址仍可正常完成 WebSocket 升级。
 
+### 已确认（2026-12-14 v2.0.9 测试补充：节点删除二次确认与级联清理）
+- ✅ **删除节点支持二次提醒并一键级联删除关联入站与转发**：
+  - 前端删除节点弹窗升级为**两步二次确认**（第一步列出受影响的入站与转发并提示不可恢复，第二步再次确认彻底删除），确认后调用 `POST /panel/api/nodes/del/:id`（携带 `cascade: true`）。
+  - 后端 `NodeService.DeleteWithOptions(id, cascade)` 在 `cascade = true` 时，于同一事务内级联清理该节点下的全部入站（含 `client_inbounds` 解绑与 `inbound_fallbacks`）、该节点作为中转的全部转发、指向该节点入站或转发的上游多跳转发，以及该节点的 `node_xray_settings`、`firewall_rules`、流量基线与 IP 记录；事务提交后自动热删除受影响上游中转节点的 `fwd-*` tunnel 入站并广播刷新；默认 `cascade = false` 仍保留原安全拦截，防止误调用直接删库。
+  - 同步优化：对低于 `2.0.9` 的旧版在线 Agent 下发含 `masterKey` + `insecureSkipTlsVerify` 的接入地址时，直接提示先升级 Agent 至 `2.0.9+`，避免回退旧版逻辑报 `x509` 域名不匹配。
+
+### 已确认（2026-12-15 v2.0.10 代码审查优化补充）
+- ✅ **默认 GitHub 仓库地址统一为 `whjacksonli/xmb`**：
+  - 安装脚本（`install.sh`、`install-agent.sh`、`update.sh`、`xmb.sh`）、主控更新检查与自更新（`PanelService`）、Agent 远程自升级（`AgentUpgrader`）、节点安装命令生成及文档统一默认指向 `whjacksonli/xmb`，同时保留 `XUI_REPO` / `XMB_REPO` 环境变量及 RPC `req.Repo` 覆盖能力；与旧单机项目 `gzjacktang/3x-ui` 的隔离边界说明保持不变。
+- ✅ **Agent 远程升级独立轻量二进制包**：
+  - 发布构建除完整安装包 `xmb-agent-linux-amd64.tar.gz`（含 Xray 与地理库，供 `install-agent.sh` 首次安装使用）外，新增仅含 `xmb-agent` 单二进制的轻量升级包 `xmb-agent-bin-linux-amd64.tar.gz` 及 `.sha256`。
+  - `xmb-agent` 收到 `upgrade_agent` 时优先拉取轻量包，仅当返回 HTTP `404`（兼容旧版 Release）时自动回退至完整包；校验不匹配、HTTP 5xx 或二进制自检失败均直接报错中止，不静默回退。
+- ✅ **轻量入站查询与分页瘦身**：
+  - 扩展 `GET /panel/api/inbounds/options` 返回轻量展示与流量字段（`network`、`security`、`up`、`down`），并新增 `GET /panel/api/inbounds/node/:nodeId` 返回单节点轻量入站摘要；拓扑页与节点详情页轮询不再拉取含全量客户端凭证的 `/panel/api/inbounds/list`，编辑入站时按需请求 `GET /panel/api/inbounds/get/:id`。
+  - `GET /panel/api/clients/paged` 支持 `omitSummary=true`（供全局命令面板跳过统计聚合），并在无自定义复杂排序时下推至 SQL 层过滤、排序与分页。
+
 ### 待确认
 - 暂无，可以按 P0 第 8 节开工。
