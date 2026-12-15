@@ -18,10 +18,13 @@ import { useForwardsQuery } from '@/api/queries/useForwardsQuery';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import {
   AgentNodeProvisionResultSchema,
+  NodeInboundSummarySchema,
   type AgentNodeProvisionResult,
+  type NodeInboundSummary,
 } from '@/generated/zod';
 import type { RawInboundRow } from '@/lib/xray/inbound-form-adapter';
 import { HttpUtil, SizeFormatter } from '@/utils';
+import { getMessage } from '@/utils/messageBus';
 import { parseMsg } from '@/utils/zodValidate';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -49,7 +52,9 @@ import { NodeAgentLogsTab } from './NodeAgentLogsTab';
 import { NodeFirewallTab } from './NodeFirewallTab';
 import { NodeForwardsTab } from './NodeForwardsTab';
 
-interface InboundListItem extends RawInboundRow {
+type InboundListItem = NodeInboundSummary;
+
+interface InboundFullDetail extends RawInboundRow {
   id: number;
 }
 
@@ -86,35 +91,29 @@ export default function NodeDetailPage() {
     if (!node) return 0;
     return forwards.filter((f) => f.relayNodeId === node.id || f.landingNodeId === node.id).length;
   }, [forwards, node]);
-  const localMasterId = useMemo(
-    () => nodes.find((n) => n.mode === 'local')?.id ?? 0,
-    [nodes],
-  );
 
   const inboundsQuery = useQuery({
-    queryKey: ['inbounds', 'full-list'],
+    queryKey: keys.inbounds.byNode(nodeId),
+    enabled: nodeId > 0 && node?.mode !== 'external',
     queryFn: async (): Promise<InboundListItem[]> => {
-      const msg = await HttpUtil.get<InboundListItem[]>('/panel/api/inbounds/list', undefined, {
+      const msg = await HttpUtil.get(`/panel/api/inbounds/node/${nodeId}`, undefined, {
         silent: true,
       });
-      if (!msg.success || !Array.isArray(msg.obj)) return [];
-      return msg.obj;
+      if (!msg?.success || !Array.isArray(msg.obj)) return [];
+      const out: InboundListItem[] = [];
+      for (const item of msg.obj) {
+        const parsed = NodeInboundSummarySchema.safeParse(item);
+        if (parsed.success) {
+          out.push(parsed.data);
+        }
+      }
+      return out;
     },
     staleTime: 8000,
     refetchInterval: 15000,
   });
 
-  const nodeInbounds = useMemo(() => {
-    const all = inboundsQuery.data ?? [];
-    if (!node) return [];
-    const isLocal = node.mode === 'local';
-    return all.filter((ib) => {
-      if (ib.nodeId == null || ib.nodeId <= 0) {
-        return isLocal && node.id === localMasterId;
-      }
-      return ib.nodeId === node.id;
-    });
-  }, [inboundsQuery.data, node, localMasterId]);
+  const nodeInbounds = useMemo(() => inboundsQuery.data ?? [], [inboundsQuery.data]);
 
   const rankedInbounds = useMemo(() => {
     return [...nodeInbounds].sort(
@@ -130,7 +129,8 @@ export default function NodeDetailPage() {
   const [resettingPeriod, setResettingPeriod] = useState(false);
 
   const [inboundDrawerOpen, setInboundDrawerOpen] = useState(false);
-  const [editingInbound, setEditingInbound] = useState<InboundListItem | null>(null);
+  const [editingInbound, setEditingInbound] = useState<InboundFullDetail | null>(null);
+  const [loadingInboundId, setLoadingInboundId] = useState<number | null>(null);
   const [realityPreset, setRealityPreset] = useState<RealityPresetSelection | null>(null);
   const [deletingInbound, setDeletingInbound] = useState<InboundListItem | null>(null);
 
@@ -139,10 +139,26 @@ export default function NodeDetailPage() {
   const refreshAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: keys.nodes.root() });
     void queryClient.invalidateQueries({ queryKey: keys.inbounds.root() });
-    void queryClient.invalidateQueries({ queryKey: ['inbounds', 'full-list'] });
     void queryClient.invalidateQueries({ queryKey: keys.forwards.root() });
     void queryClient.invalidateQueries({ queryKey: keys.alerts.root() });
   }, [queryClient]);
+
+  const openEditInbound = async (ib: InboundListItem) => {
+    if (loadingInboundId != null) return;
+    setLoadingInboundId(ib.id);
+    try {
+      const msg = await HttpUtil.get<InboundFullDetail>(`/panel/api/inbounds/get/${ib.id}`);
+      if (!msg?.success || !msg.obj) {
+        getMessage().error(msg?.msg || '读取入站完整配置失败');
+        return;
+      }
+      setEditingInbound(msg.obj);
+      setRealityPreset(null);
+      setInboundDrawerOpen(true);
+    } finally {
+      setLoadingInboundId(null);
+    }
+  };
 
   const jumpToNode = (targetId: number) => {
     navigate(`/nodes/${targetId}/${activeTab}`);
@@ -567,7 +583,9 @@ export default function NodeDetailPage() {
                 <div className="space-y-2">
                   {rankedInbounds.slice(0, 6).map((ib) => {
                     const totalIb = (ib.up || 0) + (ib.down || 0);
-                    const { network, security } = parseStreamLabel(ib.streamSettings);
+                    const fallbackStream = parseStreamLabel(ib.streamSettings);
+                    const network = ib.network || fallbackStream.network;
+                    const security = ib.security || fallbackStream.security;
                     return (
                       <InnerTile
                         key={ib.id}
@@ -635,9 +653,11 @@ export default function NodeDetailPage() {
             ) : (
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {nodeInbounds.map((ib) => {
-                  const { network, security } = parseStreamLabel(ib.streamSettings);
+                  const fallbackStream = parseStreamLabel(ib.streamSettings);
+                  const network = ib.network || fallbackStream.network;
+                  const security = ib.security || fallbackStream.security;
                   const ibTraffic = (ib.up || 0) + (ib.down || 0);
-                  const clientTotal = Array.isArray(ib.clientStats) ? ib.clientStats.length : 0;
+                  const clientTotal = ib.clientCount ?? 0;
                   return (
                     <GlassCard key={ib.id} className="flex flex-col justify-between gap-3 p-4">
                       <div className="flex items-start justify-between gap-2">
@@ -692,14 +712,13 @@ export default function NodeDetailPage() {
                         <Button
                           variant="secondary"
                           size="sm"
+                          disabled={loadingInboundId === ib.id}
                           onClick={() => {
-                            setEditingInbound(ib);
-                            setRealityPreset(null);
-                            setInboundDrawerOpen(true);
+                            void openEditInbound(ib);
                           }}
                         >
                           <Pencil className="h-3.5 w-3.5" />
-                          编辑
+                          {loadingInboundId === ib.id ? '读取中…' : '编辑'}
                         </Button>
                         <Button
                           variant="ghost"

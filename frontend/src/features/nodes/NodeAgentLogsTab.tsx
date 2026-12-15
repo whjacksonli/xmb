@@ -242,8 +242,19 @@ export function NodeAgentLogsTab({
             <InnerTile className="space-y-1 text-xs">
               <div className="flex items-center gap-2">
                 <span className="text-[color:var(--xmb-text-muted)]">接入地址切换</span>
-                <Badge tone={node.endpointSyncState === 'unsupported' ? 'amber' : 'red'}>
-                  {node.endpointSyncState === 'unsupported' ? '需重装' : '切换失败'}
+                <Badge
+                  tone={
+                    node.endpointSyncState === 'unsupported' ||
+                    node.endpointSyncState === 'upgrade_required'
+                      ? 'amber'
+                      : 'red'
+                  }
+                >
+                  {node.endpointSyncState === 'unsupported'
+                    ? '需重装'
+                    : node.endpointSyncState === 'upgrade_required'
+                      ? '需先升级 Agent'
+                      : '切换失败'}
                 </Badge>
               </div>
               {node.endpointSyncError ? (

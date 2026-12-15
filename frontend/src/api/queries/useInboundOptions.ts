@@ -12,10 +12,11 @@ async function fetchInboundOptions(): Promise<InboundOption[]> {
   return Array.isArray(validated.obj) ? validated.obj : [];
 }
 
-export function useInboundOptions() {
+export function useInboundOptions(options?: { refetchInterval?: number; staleTime?: number }) {
   return useQuery({
     queryKey: keys.inbounds.options(),
     queryFn: fetchInboundOptions,
-    staleTime: Infinity,
+    staleTime: options?.staleTime ?? Infinity,
+    refetchInterval: options?.refetchInterval,
   });
 }

@@ -7,16 +7,23 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+
 	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
 	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/agenthub"
 )
 
 func writeTestSelfSignedCert(t *testing.T) (string, string) {
@@ -276,6 +283,115 @@ func TestResolveAgentEndpointsAndInstallCommand(t *testing.T) {
 		}
 		if got.ActiveMasterURL != "wss://203.0.113.55:20223/p/xmb-agent/ws" {
 			t.Fatalf("ActiveMasterURL after heartbeat = %q", got.ActiveMasterURL)
+		}
+	})
+
+	t.Run("UpdateAgentMasterEndpoints prompts upgrade for <2.0.9 agent when insecureSkipTlsVerify is required", func(t *testing.T) {
+		configure(t, func(c *testAgentEndpointCfg) {
+			c.publicBase = "https://xmb.example.com"
+			c.directHost = "agent-direct.example.com"
+			c.connectMode = "direct"
+		})
+		prov, err := nodeSvc.CreateAgentNode(NodeFormInput{Name: "n-old-208"}, "xmb.example.com", true)
+		if err != nil {
+			t.Fatalf("CreateAgentNode: %v", err)
+		}
+
+		hub := agenthub.NewHub(agenthub.Hooks{
+			Authenticate: nodeSvc.AuthenticateAgentToken,
+			OnHello:      nodeSvc.HandleAgentHello,
+		})
+		agenthub.SetGlobal(hub)
+		t.Cleanup(func() {
+			agenthub.SetGlobal(nil)
+			hub.Stop()
+		})
+
+		upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			n, authErr := hub.Authenticate(tok)
+			if authErr != nil {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			conn, upErr := upgrader.Upgrade(w, r, nil)
+			if upErr != nil {
+				return
+			}
+			hub.ServeSession(n, conn, "198.51.100.25")
+		}))
+		t.Cleanup(srv.Close)
+		wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+		var endpointCalls atomic.Int32
+		hdr := http.Header{}
+		hdr.Set("Authorization", "Bearer "+prov.NodeToken)
+		conn, _, dialErr := websocket.DefaultDialer.Dial(wsURL, hdr)
+		if dialErr != nil {
+			t.Fatalf("dial fake agent: %v", dialErr)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		go func() {
+			for {
+				var env agentproto.Envelope
+				if rErr := conn.ReadJSON(&env); rErr != nil {
+					return
+				}
+				if env.Kind == agentproto.KindRequest && env.Method == agentproto.MethodUpdateMasterEndpoints {
+					endpointCalls.Add(1)
+					var req agentproto.UpdateMasterEndpointsRequest
+					_ = json.Unmarshal(env.Payload, &req)
+					resBytes, _ := json.Marshal(agentproto.UpdateMasterEndpointsResult{ActiveMasterURL: req.MasterURL})
+					_ = conn.WriteJSON(agentproto.Envelope{Kind: agentproto.KindResponse, ID: env.ID, OK: true, Payload: resBytes})
+				}
+			}
+		}()
+
+		deadline := time.Now().Add(3 * time.Second)
+		for !hub.IsOnline(prov.Node.Id) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if !hub.IsOnline(prov.Node.Id) {
+			t.Fatal("agent did not come online")
+		}
+
+		nodeSvc.HandleAgentHello(context.Background(), prov.Node.Id, "198.51.100.25", 10, agentproto.HelloPayload{
+			AgentVersion: "2.0.8",
+		})
+
+		_, err = nodeSvc.UpdateAgentMasterEndpoints(context.Background(), prov.Node.Id, "xmb.example.com", true)
+		if err == nil || !strings.Contains(err.Error(), "2.0.9+") {
+			t.Fatalf("expected upgrade-to-2.0.9+ prompt error, got %v", err)
+		}
+		if endpointCalls.Load() != 0 {
+			t.Fatalf("must not invoke update_master_endpoints RPC on <2.0.9 agent, calls=%d", endpointCalls.Load())
+		}
+		stored, err := nodeSvc.GetById(prov.Node.Id)
+		if err != nil {
+			t.Fatalf("GetById: %v", err)
+		}
+		if stored.EndpointSyncState != "upgrade_required" || !strings.Contains(stored.EndpointSyncError, "2.0.9+") {
+			t.Fatalf("expected endpoint_sync_state=upgrade_required, got state=%q err=%q", stored.EndpointSyncState, stored.EndpointSyncError)
+		}
+
+		nodeSvc.HandleAgentHello(context.Background(), prov.Node.Id, "198.51.100.25", 10, agentproto.HelloPayload{
+			AgentVersion: "2.0.9",
+		})
+		afterHello, err := nodeSvc.GetById(prov.Node.Id)
+		if err != nil {
+			t.Fatalf("GetById after 2.0.9 hello: %v", err)
+		}
+		if afterHello.EndpointSyncState != "" || afterHello.EndpointSyncError != "" {
+			t.Fatalf("expected upgrade_required cleared on 2.0.9 hello, got state=%q err=%q", afterHello.EndpointSyncState, afterHello.EndpointSyncError)
+		}
+
+		updated, err := nodeSvc.UpdateAgentMasterEndpoints(context.Background(), prov.Node.Id, "xmb.example.com", true)
+		if err != nil {
+			t.Fatalf("UpdateAgentMasterEndpoints on 2.0.9 agent: %v", err)
+		}
+		if endpointCalls.Load() != 1 || updated.ActiveMasterURL != "wss://agent-direct.example.com:20223/p/xmb-agent/ws" {
+			t.Fatalf("expected RPC call=1 and updated ActiveMasterURL, calls=%d url=%q", endpointCalls.Load(), updated.ActiveMasterURL)
 		}
 	})
 }

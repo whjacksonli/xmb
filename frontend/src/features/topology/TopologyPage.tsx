@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
 import {
   Background,
   Controls,
@@ -26,7 +26,6 @@ import { useForwardsQuery } from '@/api/queries/useForwardsQuery';
 import { useInboundOptions } from '@/api/queries/useInboundOptions';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import type { Forward, Node as PanelNode } from '@/generated/zod';
-import type { RawInboundRow } from '@/lib/xray/inbound-form-adapter';
 import { HttpUtil } from '@/utils';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -60,26 +59,6 @@ const COL_X_START = 64;
 const COL_X_STRIDE = 376;
 const DIRECT_COLS_PER_ROW = 3;
 
-interface InboundFullRow extends RawInboundRow {
-  id: number;
-}
-
-function parseStreamMeta(raw: unknown): { network: string; security: string } {
-  if (!raw) return { network: 'tcp', security: 'none' };
-  try {
-    const obj = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
-      network?: string;
-      security?: string;
-    };
-    return {
-      network: obj?.network || 'tcp',
-      security: obj?.security || 'none',
-    };
-  } catch {
-    return { network: 'tcp', security: 'none' };
-  }
-}
-
 function parseFlowNodePanelId(flowId: string): number | null {
   if (flowId.startsWith('node-')) {
     const num = Number(flowId.slice('node-'.length));
@@ -102,17 +81,7 @@ export default function TopologyPage() {
   const queryClient = useQueryClient();
   const { data: nodes = [] } = useNodesQuery();
   const { data: forwards = [] } = useForwardsQuery();
-  const { data: inboundOptions = [] } = useInboundOptions();
-
-  const inboundsFullQuery = useQuery({
-    queryKey: ['inbounds', 'full-list'],
-    queryFn: async (): Promise<InboundFullRow[]> => {
-      const msg = await HttpUtil.get<InboundFullRow[]>('/panel/api/inbounds/list', undefined, {
-        silent: true,
-      });
-      if (!msg?.success || !Array.isArray(msg.obj)) return [];
-      return msg.obj;
-    },
+  const { data: inboundOptions = [] } = useInboundOptions({
     staleTime: 8000,
     refetchInterval: 15000,
   });
@@ -146,50 +115,26 @@ export default function TopologyPage() {
 
   const inboundsByNodeId = useMemo(() => {
     const map = new Map<number, TopoInboundItem[]>();
-    const rows = inboundsFullQuery.data ?? [];
-
-    if (rows.length > 0) {
-      for (const row of rows) {
-        if (row.protocol === 'tunnel') continue;
-        const nid = row.nodeId && row.nodeId > 0 ? row.nodeId : localMasterId;
-        const { network, security } = parseStreamMeta(row.streamSettings);
-        const list = map.get(nid) ?? [];
-        list.push({
-          id: row.id,
-          remark: row.remark || '',
-          tag: row.tag || '',
-          port: row.port || 0,
-          protocol: row.protocol || 'vless',
-          network,
-          security,
-          up: row.up || 0,
-          down: row.down || 0,
-          enable: row.enable ?? true,
-        });
-        map.set(nid, list);
-      }
-    } else {
-      for (const opt of inboundOptions) {
-        if (opt.protocol === 'tunnel') continue;
-        const nid = opt.nodeId && opt.nodeId > 0 ? opt.nodeId : localMasterId;
-        const list = map.get(nid) ?? [];
-        list.push({
-          id: opt.id,
-          remark: opt.remark || '',
-          tag: opt.tag || '',
-          port: opt.port || 0,
-          protocol: opt.protocol || 'vless',
-          network: 'tcp',
-          security: opt.tlsFlowCapable ? 'tls' : 'none',
-          up: 0,
-          down: 0,
-          enable: true,
-        });
-        map.set(nid, list);
-      }
+    for (const opt of inboundOptions) {
+      if (opt.protocol === 'tunnel') continue;
+      const nid = opt.nodeId && opt.nodeId > 0 ? opt.nodeId : localMasterId;
+      const list = map.get(nid) ?? [];
+      list.push({
+        id: opt.id,
+        remark: opt.remark || '',
+        tag: opt.tag || '',
+        port: opt.port || 0,
+        protocol: opt.protocol || 'vless',
+        network: opt.network || 'tcp',
+        security: opt.security || (opt.tlsFlowCapable ? 'tls' : 'none'),
+        up: opt.up || 0,
+        down: opt.down || 0,
+        enable: opt.enable ?? true,
+      });
+      map.set(nid, list);
     }
     return map;
-  }, [inboundsFullQuery.data, inboundOptions, localMasterId]);
+  }, [inboundOptions, localMasterId]);
 
   const inboundOwnerNodeMap = useMemo(() => {
     const map = new Map<number, number>();

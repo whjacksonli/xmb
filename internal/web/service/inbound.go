@@ -296,6 +296,10 @@ type InboundOption struct {
 	Protocol          string `json:"protocol" example:"vless"`
 	Port              int    `json:"port" example:"443"`
 	Enable            bool   `json:"enable" example:"true"`
+	Network           string `json:"network" example:"tcp"`
+	Security          string `json:"security" example:"reality"`
+	Up                int64  `json:"up" example:"1024"`
+	Down              int64  `json:"down" example:"2048"`
 	TlsFlowCapable    bool   `json:"tlsFlowCapable" example:"true"`
 	SsMethod          string `json:"ssMethod"`
 	NodeId            *int   `json:"nodeId,omitempty"`
@@ -304,6 +308,49 @@ type InboundOption struct {
 	ShareAddr         string `json:"shareAddr,omitempty"`
 	ShareAddrStrategy string `json:"shareAddrStrategy,omitempty"`
 	ForceDirectSub    bool   `json:"forceDirectSub"`
+}
+
+type NodeInboundSummary struct {
+	Id             int            `json:"id" example:"1"`
+	NodeId         *int           `json:"nodeId,omitempty"`
+	Tag            string         `json:"tag" example:"n2-vless-443"`
+	Remark         string         `json:"remark" example:"JP-VLESS"`
+	Protocol       model.Protocol `json:"protocol" example:"vless"`
+	Listen         string         `json:"listen,omitempty"`
+	Port           int            `json:"port" example:"443"`
+	Network        string         `json:"network" example:"tcp"`
+	Security       string         `json:"security" example:"reality"`
+	StreamSettings string         `json:"streamSettings,omitempty"`
+	Enable         bool           `json:"enable" example:"true"`
+	Up             int64          `json:"up" example:"1024"`
+	Down           int64          `json:"down" example:"2048"`
+	Total          int64          `json:"total" example:"0"`
+	ExpiryTime     int64          `json:"expiryTime" example:"0"`
+	ClientCount    int            `json:"clientCount" example:"12"`
+}
+
+func inboundStreamNetworkAndSecurity(protocol string, streamSettings string) (string, string) {
+	network := "tcp"
+	security := "none"
+	if strings.EqualFold(strings.TrimSpace(protocol), string(model.Hysteria)) {
+		network = "hysteria"
+		security = "tls"
+	}
+	if strings.TrimSpace(streamSettings) != "" {
+		var parsed struct {
+			Network  string `json:"network"`
+			Security string `json:"security"`
+		}
+		if json.Unmarshal([]byte(streamSettings), &parsed) == nil {
+			if n := strings.TrimSpace(parsed.Network); n != "" {
+				network = n
+			}
+			if sec := strings.TrimSpace(parsed.Security); sec != "" {
+				security = sec
+			}
+		}
+	}
+	return network, security
 }
 
 func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) {
@@ -315,6 +362,8 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		Protocol          string `gorm:"column:protocol"`
 		Port              int    `gorm:"column:port"`
 		Enable            bool   `gorm:"column:enable"`
+		Up                int64  `gorm:"column:up"`
+		Down              int64  `gorm:"column:down"`
 		StreamSettings    string `gorm:"column:stream_settings"`
 		Settings          string `gorm:"column:settings"`
 		Listen            string `gorm:"column:listen"`
@@ -325,7 +374,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		NodeAddress       string `gorm:"column:node_address"`
 	}
 	err := db.Table("inbounds").
-		Select("inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.stream_settings, inbounds.settings, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.force_direct_sub, inbounds.node_id, COALESCE(NULLIF(nodes.public_host, ''), NULLIF(nodes.address, ''), nodes.remote_ip, '') AS node_address").
+		Select("inbounds.id, inbounds.remark, inbounds.tag, inbounds.protocol, inbounds.port, inbounds.enable, inbounds.up, inbounds.down, inbounds.stream_settings, inbounds.settings, inbounds.listen, inbounds.share_addr, inbounds.share_addr_strategy, inbounds.force_direct_sub, inbounds.node_id, COALESCE(NULLIF(nodes.public_host, ''), NULLIF(nodes.address, ''), nodes.remote_ip, '') AS node_address").
 		Joins("LEFT JOIN nodes ON nodes.id = inbounds.node_id").
 		Where("inbounds.user_id = ?", userId).
 		Order("inbounds.id ASC").
@@ -339,6 +388,7 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 		if shareAddrStrategy == "node" {
 			shareAddrStrategy = ""
 		}
+		network, security := inboundStreamNetworkAndSecurity(r.Protocol, r.StreamSettings)
 		out = append(out, InboundOption{
 			Id:                r.Id,
 			Remark:            r.Remark,
@@ -346,6 +396,10 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			Protocol:          r.Protocol,
 			Port:              r.Port,
 			Enable:            r.Enable,
+			Network:           network,
+			Security:          security,
+			Up:                r.Up,
+			Down:              r.Down,
 			TlsFlowCapable:    inboundCanEnableTlsFlow(r.Protocol, r.StreamSettings, r.Settings),
 			SsMethod:          inboundShadowsocksMethod(r.Protocol, r.Settings),
 			NodeId:            r.NodeId,
@@ -354,6 +408,87 @@ func (s *InboundService) GetInboundOptions(userId int) ([]InboundOption, error) 
 			ShareAddr:         r.ShareAddr,
 			ShareAddrStrategy: shareAddrStrategy,
 			ForceDirectSub:    r.ForceDirectSub,
+		})
+	}
+	return out, nil
+}
+
+func (s *InboundService) GetNodeInboundSummaries(userId int, nodeId int) ([]NodeInboundSummary, error) {
+	if nodeId <= 0 {
+		return []NodeInboundSummary{}, nil
+	}
+	db := database.GetDB()
+	var rows []struct {
+		Id             int            `gorm:"column:id"`
+		NodeId         *int           `gorm:"column:node_id"`
+		Tag            string         `gorm:"column:tag"`
+		Remark         string         `gorm:"column:remark"`
+		Protocol       model.Protocol `gorm:"column:protocol"`
+		Listen         string         `gorm:"column:listen"`
+		Port           int            `gorm:"column:port"`
+		StreamSettings string         `gorm:"column:stream_settings"`
+		Enable         bool           `gorm:"column:enable"`
+		Up             int64          `gorm:"column:up"`
+		Down           int64          `gorm:"column:down"`
+		Total          int64          `gorm:"column:total"`
+		ExpiryTime     int64          `gorm:"column:expiry_time"`
+	}
+
+	q := db.Table("inbounds").
+		Select("id, node_id, tag, remark, protocol, listen, port, stream_settings, enable, up, down, total, expiry_time").
+		Where("user_id = ?", userId)
+	if nodeId == database.LocalNodeID() {
+		q = whereLocalInbound(q, "node_id")
+	} else {
+		q = q.Where("node_id = ?", nodeId)
+	}
+	if err := q.Order("id ASC").Scan(&rows).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return []NodeInboundSummary{}, nil
+	}
+
+	ids := make([]int, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.Id)
+	}
+	var countRows []struct {
+		InboundId int `gorm:"column:inbound_id"`
+		Cnt       int `gorm:"column:cnt"`
+	}
+	if err := db.Table("client_inbounds").
+		Select("inbound_id, COUNT(*) AS cnt").
+		Where("inbound_id IN ?", ids).
+		Group("inbound_id").
+		Scan(&countRows).Error; err != nil {
+		return nil, err
+	}
+	countsByInbound := make(map[int]int, len(countRows))
+	for _, cr := range countRows {
+		countsByInbound[cr.InboundId] = cr.Cnt
+	}
+
+	out := make([]NodeInboundSummary, 0, len(rows))
+	for _, r := range rows {
+		network, security := inboundStreamNetworkAndSecurity(string(r.Protocol), r.StreamSettings)
+		out = append(out, NodeInboundSummary{
+			Id:             r.Id,
+			NodeId:         r.NodeId,
+			Tag:            r.Tag,
+			Remark:         r.Remark,
+			Protocol:       r.Protocol,
+			Listen:         r.Listen,
+			Port:           r.Port,
+			Network:        network,
+			Security:       security,
+			StreamSettings: r.StreamSettings,
+			Enable:         r.Enable,
+			Up:             r.Up,
+			Down:           r.Down,
+			Total:          r.Total,
+			ExpiryTime:     r.ExpiryTime,
+			ClientCount:    countsByInbound[r.Id],
 		})
 	}
 	return out, nil
@@ -1105,7 +1240,9 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		postCommitApply()
 	}
 	if oldPort != inbound.Port {
-		SyncInboundForwardsTargetPort(context.Background(), inbound.Id, inbound.Port)
+		if syncErr := SyncInboundForwardsTargetPort(context.Background(), inbound.Id, inbound.Port); syncErr != nil {
+			logger.Warningf("UpdateInbound: sync forwards target port for inbound %d failed: %v", inbound.Id, syncErr)
+		}
 	}
 	// After the rename is committed, point any routing rules / loopback outbounds
 	// in xrayTemplateConfig at the new tag (oldInbound.Tag now holds the resolved

@@ -97,6 +97,7 @@ func run(root, outDir string) error {
 				"ForwardProbeSnapshot",
 				"ForwardShareLink",
 				"InboundOption",
+				"NodeInboundSummary",
 				"NodeConfigTestResult",
 				"NodeFirewallView",
 				"NodeFormInput",

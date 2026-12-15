@@ -2,6 +2,7 @@
 export type OnlineAPISupport = number;
 export type Protocol = string;
 export type addrFamily = number;
+export type panelBroadcastFlags = number;
 export type settingLookup = unknown;
 export type transportBits = number;
 
@@ -409,20 +410,24 @@ export interface InboundFallback {
 }
 
 export interface InboundOption {
+  down: number;
   enable: boolean;
   forceDirectSub: boolean;
   id: number;
   listen?: string;
+  network: string;
   nodeAddress?: string;
   nodeId?: number | null;
   port: number;
   protocol: string;
   remark: string;
+  security: string;
   shareAddr?: string;
   shareAddrStrategy?: string;
   ssMethod: string;
   tag: string;
   tlsFlowCapable: boolean;
+  up: number;
 }
 
 export interface MasterEndpoint {
@@ -566,6 +571,25 @@ export interface NodeFormInput {
   remark: string;
   role: string;
   sortOrder: number;
+}
+
+export interface NodeInboundSummary {
+  clientCount: number;
+  down: number;
+  enable: boolean;
+  expiryTime: number;
+  id: number;
+  listen?: string;
+  network: string;
+  nodeId?: number | null;
+  port: number;
+  protocol: Protocol;
+  remark: string;
+  security: string;
+  streamSettings?: string;
+  tag: string;
+  total: number;
+  up: number;
 }
 
 export interface NodeOutboundTestResult {

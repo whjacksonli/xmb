@@ -9,6 +9,9 @@ export type Protocol = z.infer<typeof ProtocolSchema>;
 export const addrFamilySchema = z.number().int();
 export type addrFamily = z.infer<typeof addrFamilySchema>;
 
+export const panelBroadcastFlagsSchema = z.number().int();
+export type panelBroadcastFlags = z.infer<typeof panelBroadcastFlagsSchema>;
+
 export const settingLookupSchema = z.unknown();
 export type settingLookup = z.infer<typeof settingLookupSchema>;
 
@@ -448,20 +451,24 @@ export const InboundFallbackSchema = z.object({
 export type InboundFallback = z.infer<typeof InboundFallbackSchema>;
 
 export const InboundOptionSchema = z.object({
+  down: z.number().int(),
   enable: z.boolean(),
   forceDirectSub: z.boolean(),
   id: z.number().int(),
   listen: z.string().optional(),
+  network: z.string(),
   nodeAddress: z.string().optional(),
   nodeId: z.number().int().nullable().optional(),
   port: z.number().int(),
   protocol: z.string(),
   remark: z.string(),
+  security: z.string(),
   shareAddr: z.string().optional(),
   shareAddrStrategy: z.string().optional(),
   ssMethod: z.string(),
   tag: z.string(),
   tlsFlowCapable: z.boolean(),
+  up: z.number().int(),
 });
 export type InboundOption = z.infer<typeof InboundOptionSchema>;
 
@@ -613,6 +620,26 @@ export const NodeFormInputSchema = z.object({
   sortOrder: z.number().int(),
 });
 export type NodeFormInput = z.infer<typeof NodeFormInputSchema>;
+
+export const NodeInboundSummarySchema = z.object({
+  clientCount: z.number().int(),
+  down: z.number().int(),
+  enable: z.boolean(),
+  expiryTime: z.number().int(),
+  id: z.number().int(),
+  listen: z.string().optional(),
+  network: z.string(),
+  nodeId: z.number().int().nullable().optional(),
+  port: z.number().int(),
+  protocol: z.lazy(() => ProtocolSchema),
+  remark: z.string(),
+  security: z.string(),
+  streamSettings: z.string().optional(),
+  tag: z.string(),
+  total: z.number().int(),
+  up: z.number().int(),
+});
+export type NodeInboundSummary = z.infer<typeof NodeInboundSummarySchema>;
 
 export const NodeOutboundTestResultSchema = z.object({
   country: z.string().optional(),

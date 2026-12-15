@@ -134,7 +134,18 @@ func (a *NodeController) delNode(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	if err := a.nodeService.Delete(id); err != nil {
+	var req struct {
+		Cascade bool `json:"cascade" form:"cascade"`
+	}
+	if c.Request.ContentLength > 0 {
+		_ = bindJSONOrForm(c, &req)
+	}
+	if !req.Cascade && strings.EqualFold(strings.TrimSpace(c.Query("cascade")), "true") {
+		req.Cascade = true
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	defer cancel()
+	if err := a.nodeService.DeleteWithOptions(ctx, id, req.Cascade); err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}

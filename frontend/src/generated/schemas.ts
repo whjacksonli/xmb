@@ -77,7 +77,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "installCommand": {
-        "example": "curl -fsSL https://raw.githubusercontent.com/gzjacktang/xmb/main/install-agent.sh | sudo bash -s -- --master 'wss://panel.example.com:2053/xmb-agent/ws' --token 'xmbt_example'",
+        "example": "curl -fsSL https://raw.githubusercontent.com/whjacksonli/xmb/main/install-agent.sh | sudo bash -s -- --master 'wss://panel.example.com:2053/xmb-agent/ws' --token 'xmbt_example'",
         "type": "string"
       },
       "masterPublicKey": {
@@ -1656,6 +1656,11 @@ export const SCHEMAS: Record<string, unknown> = {
   },
   "InboundOption": {
     "properties": {
+      "down": {
+        "example": 2048,
+        "format": "int64",
+        "type": "integer"
+      },
       "enable": {
         "example": true,
         "type": "boolean"
@@ -1668,6 +1673,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "integer"
       },
       "listen": {
+        "type": "string"
+      },
+      "network": {
+        "example": "tcp",
         "type": "string"
       },
       "nodeAddress": {
@@ -1689,6 +1698,10 @@ export const SCHEMAS: Record<string, unknown> = {
         "example": "VLESS-443",
         "type": "string"
       },
+      "security": {
+        "example": "reality",
+        "type": "string"
+      },
       "shareAddr": {
         "type": "string"
       },
@@ -1705,18 +1718,27 @@ export const SCHEMAS: Record<string, unknown> = {
       "tlsFlowCapable": {
         "example": true,
         "type": "boolean"
+      },
+      "up": {
+        "example": 1024,
+        "format": "int64",
+        "type": "integer"
       }
     },
     "required": [
+      "down",
       "enable",
       "forceDirectSub",
       "id",
+      "network",
       "port",
       "protocol",
       "remark",
+      "security",
       "ssMethod",
       "tag",
-      "tlsFlowCapable"
+      "tlsFlowCapable",
+      "up"
     ],
     "type": "object"
   },
@@ -2319,6 +2341,92 @@ export const SCHEMAS: Record<string, unknown> = {
       "remark",
       "role",
       "sortOrder"
+    ],
+    "type": "object"
+  },
+  "NodeInboundSummary": {
+    "properties": {
+      "clientCount": {
+        "example": 12,
+        "type": "integer"
+      },
+      "down": {
+        "example": 2048,
+        "format": "int64",
+        "type": "integer"
+      },
+      "enable": {
+        "example": true,
+        "type": "boolean"
+      },
+      "expiryTime": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "id": {
+        "example": 1,
+        "type": "integer"
+      },
+      "listen": {
+        "type": "string"
+      },
+      "network": {
+        "example": "tcp",
+        "type": "string"
+      },
+      "nodeId": {
+        "nullable": true,
+        "type": "integer"
+      },
+      "port": {
+        "example": 443,
+        "type": "integer"
+      },
+      "protocol": {
+        "example": "vless",
+        "type": "string"
+      },
+      "remark": {
+        "example": "JP-VLESS",
+        "type": "string"
+      },
+      "security": {
+        "example": "reality",
+        "type": "string"
+      },
+      "streamSettings": {
+        "type": "string"
+      },
+      "tag": {
+        "example": "n2-vless-443",
+        "type": "string"
+      },
+      "total": {
+        "example": 0,
+        "format": "int64",
+        "type": "integer"
+      },
+      "up": {
+        "example": 1024,
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "clientCount",
+      "down",
+      "enable",
+      "expiryTime",
+      "id",
+      "network",
+      "port",
+      "protocol",
+      "remark",
+      "security",
+      "tag",
+      "total",
+      "up"
     ],
     "type": "object"
   },

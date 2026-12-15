@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,7 @@ import (
 	"github.com/mhsanaei/3x-ui/v3/internal/util/netsafe"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/agenthub"
 	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
+	"github.com/mhsanaei/3x-ui/v3/internal/web/websocket"
 )
 
 type NodeService struct{}
@@ -626,30 +628,134 @@ func (s *NodeService) EnsureInboundTagAllowedTx(tx *gorm.DB, nodeID int, tag str
 }
 
 func (s *NodeService) Delete(id int) error {
+	return s.DeleteWithOptions(context.Background(), id, false)
+}
+
+func (s *NodeService) DeleteWithOptions(ctx context.Context, id int, cascade bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	db := database.GetDB()
-	var attached int64
-	if err := db.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
-		return err
-	}
-	if attached > 0 {
-		return common.NewError(fmt.Sprintf("cannot delete node: %d inbound(s) still attached to it; detach or delete them first", attached))
-	}
-	var attachedForwards int64
-	if err := db.Model(&model.Forward{}).Where("relay_node_id = ?", id).Count(&attachedForwards).Error; err != nil {
-		return err
-	}
-	if attachedForwards > 0 {
-		return common.NewError(fmt.Sprintf("无法删除节点：该中转节点仍有 %d 条转发规则，请先删除或迁移这些转发规则", attachedForwards))
-	}
 	var guid string
 	var n model.Node
-	if err := db.Select("guid, mode").Where("id = ?", id).First(&n).Error; err == nil {
+	if err := db.Select("id, guid, mode").Where("id = ?", id).First(&n).Error; err == nil {
 		if n.Mode == "local" {
-			return common.NewError("cannot delete local master node")
+			return common.NewError("无法删除主控本机节点")
 		}
 		guid = n.Guid
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return err
 	}
+
+	if !cascade {
+		var attached int64
+		if err := db.Model(&model.Inbound{}).Where("node_id = ?", id).Count(&attached).Error; err != nil {
+			return err
+		}
+		if attached > 0 {
+			return common.NewError(fmt.Sprintf("无法删除节点：该节点仍有 %d 个关联入站，请先删除入站或使用级联删除", attached))
+		}
+		var attachedForwards int64
+		if err := db.Model(&model.Forward{}).Where("relay_node_id = ?", id).Count(&attachedForwards).Error; err != nil {
+			return err
+		}
+		if attachedForwards > 0 {
+			return common.NewError(fmt.Sprintf("无法删除节点：该中转节点仍有 %d 条转发规则，请先删除或迁移这些转发规则", attachedForwards))
+		}
+		var upstreamForwards int64
+		if err := db.Table("forwards").
+			Joins("JOIN inbounds ON inbounds.id = forwards.target_inbound_id").
+			Where("inbounds.node_id = ?", id).
+			Count(&upstreamForwards).Error; err != nil {
+			return err
+		}
+		if upstreamForwards > 0 {
+			return common.NewError(fmt.Sprintf("无法删除节点：仍有 %d 条上游转发规则指向该节点入站，请先删除转发或使用级联删除", upstreamForwards))
+		}
+	}
+
+	localID := database.LocalNodeID()
+	var deletedInboundIDs []int
+	var deletedForwards []model.Forward
+	dirtyUpstreamNodes := make(map[int]struct{})
+	var localOps []localRelayForwardOp
+
 	if err := db.Transaction(func(tx *gorm.DB) error {
+		if cascade {
+			if err := tx.Model(&model.Inbound{}).Where("node_id = ?", id).Pluck("id", &deletedInboundIDs).Error; err != nil {
+				return err
+			}
+			var seedForwards []model.Forward
+			fq := tx.Where("relay_node_id = ?", id)
+			if len(deletedInboundIDs) > 0 {
+				fq = tx.Where("relay_node_id = ? OR target_inbound_id IN ?", id, deletedInboundIDs)
+			}
+			if err := fq.Find(&seedForwards).Error; err != nil {
+				return err
+			}
+			collectedByID := make(map[int]model.Forward, len(seedForwards))
+			frontier := make([]int, 0, len(seedForwards))
+			for _, f := range seedForwards {
+				collectedByID[f.Id] = f
+				frontier = append(frontier, f.Id)
+			}
+			for round := 0; round < maxForwardChainHops && len(frontier) > 0; round++ {
+				var parents []model.Forward
+				if err := tx.Where("target_forward_id IN ?", frontier).Find(&parents).Error; err != nil {
+					return err
+				}
+				nextFrontier := make([]int, 0, len(parents))
+				for _, p := range parents {
+					if _, seen := collectedByID[p.Id]; !seen {
+						collectedByID[p.Id] = p
+						nextFrontier = append(nextFrontier, p.Id)
+					}
+				}
+				frontier = nextFrontier
+			}
+			if len(collectedByID) > 0 {
+				forwardIDs := make([]int, 0, len(collectedByID))
+				for _, f := range collectedByID {
+					forwardIDs = append(forwardIDs, f.Id)
+					deletedForwards = append(deletedForwards, f)
+					if f.RelayNodeID > 0 && f.RelayNodeID != id {
+						dirtyUpstreamNodes[f.RelayNodeID] = struct{}{}
+						if localID > 0 && f.RelayNodeID == localID && f.IsActive() {
+							localOps = append(localOps, localRelayForwardOp{delTag: f.InboundTag()})
+						}
+					}
+				}
+				if err := tx.Where("id IN ?", forwardIDs).Delete(&model.Forward{}).Error; err != nil {
+					return err
+				}
+				for upstreamID := range dirtyUpstreamNodes {
+					if localID > 0 && upstreamID == localID {
+						continue
+					}
+					if err := s.MarkNodeDirtyTx(tx, upstreamID); err != nil {
+						return err
+					}
+				}
+			}
+			if len(deletedInboundIDs) > 0 {
+				if err := tx.Where("inbound_id IN ?", deletedInboundIDs).Delete(&model.ClientInbound{}).Error; err != nil {
+					return err
+				}
+				if err := tx.Where("master_id IN ? OR child_id IN ?", deletedInboundIDs, deletedInboundIDs).Delete(&model.InboundFallback{}).Error; err != nil {
+					return err
+				}
+				if err := tx.Where("id IN ?", deletedInboundIDs).Delete(&model.Inbound{}).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		if err := tx.Where("node_id = ?", id).Delete(&model.NodeXraySetting{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", id).Delete(&model.FirewallRule{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("node_id = ?", id).Delete(&model.NodeClientTraffic{}).Error; err != nil {
 			return err
 		}
@@ -667,6 +773,14 @@ func (s *NodeService) Delete(id int) error {
 	}); err != nil {
 		return err
 	}
+
+	for _, f := range deletedForwards {
+		ClearForwardProbeHistory(f.Id)
+	}
+	if len(dirtyUpstreamNodes) > 0 || len(localOps) > 0 {
+		(&ForwardService{}).syncBatchRelayChanges(ctx, dirtyUpstreamNodes, localOps)
+	}
+
 	clearAgentLiveTraffic(id)
 	clearAgentOnlineUsers(id)
 	(&InboundService{}).ClearNodeOnlineClients(id)
@@ -676,7 +790,15 @@ func (s *NodeService) Delete(id int) error {
 	if hub := agenthub.GetGlobal(); hub != nil {
 		hub.Disconnect(id, "node deleted")
 	}
-	s.BroadcastNodesIfConnected()
+	if len(deletedInboundIDs) > 0 {
+		websocket.BroadcastInvalidate(websocket.MessageTypeInbounds)
+		websocket.BroadcastInvalidate(websocket.MessageTypeClients)
+	}
+	if len(deletedForwards) > 0 {
+		BroadcastNodesAndForwardsIfConnected()
+	} else {
+		s.BroadcastNodesIfConnected()
+	}
 	return nil
 }
 

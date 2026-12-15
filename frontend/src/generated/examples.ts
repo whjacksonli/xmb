@@ -32,7 +32,7 @@ export const EXAMPLES: Record<string, unknown> = {
       }
     ],
     "insecureSkipTlsVerify": false,
-    "installCommand": "curl -fsSL https://raw.githubusercontent.com/gzjacktang/xmb/main/install-agent.sh | sudo bash -s -- --master 'wss://panel.example.com:2053/xmb-agent/ws' --token 'xmbt_example'",
+    "installCommand": "curl -fsSL https://raw.githubusercontent.com/whjacksonli/xmb/main/install-agent.sh | sudo bash -s -- --master 'wss://panel.example.com:2053/xmb-agent/ws' --token 'xmbt_example'",
     "masterPublicKey": "AbCdEf0123456789+/0123456789abcdef012345678=",
     "masterWsUrl": "wss://panel.example.com:2053/xmb-agent/ws",
     "node": null,
@@ -424,20 +424,24 @@ export const EXAMPLES: Record<string, unknown> = {
     "xver": 0
   },
   "InboundOption": {
+    "down": 2048,
     "enable": true,
     "forceDirectSub": false,
     "id": 1,
     "listen": "",
+    "network": "tcp",
     "nodeAddress": "",
     "nodeId": null,
     "port": 443,
     "protocol": "vless",
     "remark": "VLESS-443",
+    "security": "reality",
     "shareAddr": "",
     "shareAddrStrategy": "",
     "ssMethod": "",
     "tag": "in-443-tcp",
-    "tlsFlowCapable": true
+    "tlsFlowCapable": true,
+    "up": 1024
   },
   "MasterEndpoint": {
     "certSha256": "",
@@ -623,6 +627,24 @@ export const EXAMPLES: Record<string, unknown> = {
     "remark": "",
     "role": "",
     "sortOrder": 0
+  },
+  "NodeInboundSummary": {
+    "clientCount": 12,
+    "down": 2048,
+    "enable": true,
+    "expiryTime": 0,
+    "id": 1,
+    "listen": "",
+    "network": "tcp",
+    "nodeId": null,
+    "port": 443,
+    "protocol": "vless",
+    "remark": "JP-VLESS",
+    "security": "reality",
+    "streamSettings": "",
+    "tag": "n2-vless-443",
+    "total": 0,
+    "up": 1024
   },
   "NodeOutboundTestResult": {
     "country": "",

@@ -114,6 +114,7 @@ func (a *InboundController) initRouter(g *gin.RouterGroup) {
 	g.GET("/list", a.getInbounds)
 	g.GET("/list/slim", a.getInboundsSlim)
 	g.GET("/options", a.getInboundOptions)
+	g.GET("/node/:nodeId", a.getNodeInbounds)
 	g.GET("/get/:id", a.getInbound)
 	g.GET("/:id/fallbacks", a.getFallbacks)
 
@@ -164,6 +165,21 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 		return
 	}
 	jsonObj(c, options, nil)
+}
+
+func (a *InboundController) getNodeInbounds(c *gin.Context) {
+	nodeID, err := strconv.Atoi(c.Param("nodeId"))
+	if err != nil || nodeID <= 0 {
+		jsonMsg(c, I18nWeb(c, "get"), common.NewError("invalid node id"))
+		return
+	}
+	user := session.GetLoginUser(c)
+	items, err := a.inboundService.GetNodeInboundSummaries(user.Id, nodeID)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "pages.inbounds.toasts.obtain"), err)
+		return
+	}
+	jsonObj(c, items, nil)
 }
 
 // getInbound retrieves a specific inbound by its ID.

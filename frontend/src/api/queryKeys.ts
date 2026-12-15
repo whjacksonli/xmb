@@ -31,6 +31,7 @@ export const keys = {
     root: () => ['inbounds'] as const,
     slim: () => ['inbounds', 'slim'] as const,
     options: () => ['inbounds', 'options'] as const,
+    byNode: (nodeId: number) => ['inbounds', 'node', nodeId] as const,
   },
   clients: {
     root: () => ['clients'] as const,

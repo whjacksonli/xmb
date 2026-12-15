@@ -35,12 +35,25 @@ import (
 )
 
 const (
-	agentInstallScriptURL = "https://raw.githubusercontent.com/gzjacktang/xmb/main/install-agent.sh"
-	defaultNodeAPIJSON    = `{"tag":"api","services":["HandlerService","LoggerService","StatsService","RoutingService"]}`
-	defaultNodePolicyJSON = `{"system":{"statsInboundDownlink":true,"statsInboundUplink":true,"statsOutboundDownlink":true,"statsOutboundUplink":true},"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true}}}`
+	defaultAgentInstallRepo = "whjacksonli/xmb"
+	agentInstallScriptURL   = "https://raw.githubusercontent.com/" + defaultAgentInstallRepo + "/main/install-agent.sh"
+	defaultNodeAPIJSON      = `{"tag":"api","services":["HandlerService","LoggerService","StatsService","RoutingService"]}`
+	defaultNodePolicyJSON   = `{"system":{"statsInboundDownlink":true,"statsInboundUplink":true,"statsOutboundDownlink":true,"statsOutboundUplink":true},"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true}}}`
 )
 
-var nodeXrayVersionRegex = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+var (
+	nodeXrayVersionRegex  = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	agentInstallRepoRegex = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+)
+
+func resolveAgentInstallScriptURL() string {
+	for _, key := range []string{"XMB_REPO", "XUI_REPO"} {
+		if repo := strings.TrimSpace(os.Getenv(key)); agentInstallRepoRegex.MatchString(repo) {
+			return "https://raw.githubusercontent.com/" + repo + "/main/install-agent.sh"
+		}
+	}
+	return agentInstallScriptURL
+}
 
 type agentLiveTrafficEntry struct {
 	updatedAt       time.Time
@@ -204,7 +217,7 @@ type AgentNodeProvisionResult struct {
 	MasterPublicKey       string                      `json:"masterPublicKey,omitempty" example:"AbCdEf0123456789+/0123456789abcdef012345678="`
 	CertSha256            string                      `json:"certSha256,omitempty" example:"AbCdEf0123456789+/=="`
 	InsecureSkipTLSVerify bool                        `json:"insecureSkipTlsVerify" example:"false"`
-	InstallCommand        string                      `json:"installCommand" example:"curl -fsSL https://raw.githubusercontent.com/gzjacktang/xmb/main/install-agent.sh | sudo bash -s -- --master 'wss://panel.example.com:2053/xmb-agent/ws' --token 'xmbt_example'"`
+	InstallCommand        string                      `json:"installCommand" example:"curl -fsSL https://raw.githubusercontent.com/whjacksonli/xmb/main/install-agent.sh | sudo bash -s -- --master 'wss://panel.example.com:2053/xmb-agent/ws' --token 'xmbt_example'"`
 	ConnectMode           string                      `json:"connectMode" example:"direct"`
 	UsePin                bool                        `json:"usePin" example:"false"`
 	Fallbacks             []agentproto.MasterEndpoint `json:"fallbacks,omitempty"`
@@ -424,7 +437,9 @@ func (s *NodeService) UpdateAgentNode(id int, in NodeFormInput) (*model.Node, er
 	}
 	nextEffectiveHost := updated.EffectivePublicHost()
 	if nextEffectiveHost != "" && nextEffectiveHost != prevEffectiveHost {
-		SyncLandingNodeForwardsTargetHost(context.Background(), id, nextEffectiveHost)
+		if syncErr := SyncLandingNodeForwardsTargetHost(context.Background(), id, nextEffectiveHost); syncErr != nil {
+			logger.Warningf("node update: sync forwards target host for node %d failed: %v", id, syncErr)
+		}
 	}
 	if _, _, qErr := s.ReconcileNodeQuotas(context.Background()); qErr == nil {
 		if refreshed, rErr := s.GetById(id); rErr == nil && refreshed != nil {
@@ -515,7 +530,7 @@ func (s *NodeService) buildProvisionResult(n *model.Node, plainToken string, req
 		tok = "<NODE_TOKEN>"
 	}
 	cmd := fmt.Sprintf("curl -fsSL %s | sudo bash -s -- --master %s --token %s",
-		agentInstallScriptURL,
+		resolveAgentInstallScriptURL(),
 		shellSingleQuote(primary.MasterURL),
 		shellSingleQuote(tok),
 	)
@@ -787,12 +802,22 @@ func (s *NodeService) HandleAgentHello(_ context.Context, nodeID int, remoteIP s
 	if err := db.Model(model.Node{}).Where("id = ?", nodeID).Updates(updates).Error; err != nil {
 		logger.Warningf("agenthub: failed to update hello state for node %d: %v", nodeID, err)
 	}
+	if !isAgentVersionBelow209(hello.AgentVersion) {
+		_ = db.Model(model.Node{}).
+			Where("id = ? AND endpoint_sync_state = ?", nodeID, "upgrade_required").
+			Updates(map[string]any{
+				"endpoint_sync_state": "",
+				"endpoint_sync_error": "",
+			}).Error
+	}
 	if publicHostBackfilled {
-		SyncLandingNodeForwardsTargetHost(context.Background(), nodeID, remoteIP)
+		if syncErr := SyncLandingNodeForwardsTargetHost(context.Background(), nodeID, remoteIP); syncErr != nil {
+			logger.Warningf("agenthub: sync forwards target host on hello for node %d failed: %v", nodeID, syncErr)
+		}
 	}
 	s.reconcileAgentUpgradeOnHello(nodeID, hello)
 	s.checkAndTriggerAgentConvergence(nodeID, hello.AppliedRev)
-	s.BroadcastNodesIfConnected()
+	FlushPanelBroadcastNowAsync(panelBroadcastNodes | panelBroadcastAlerts)
 }
 
 func (s *NodeService) HandleAgentHeartbeat(_ context.Context, nodeID int, remoteIP string, rttMs int, hb agentproto.HeartbeatPayload) {
@@ -832,7 +857,7 @@ func (s *NodeService) HandleAgentHeartbeat(_ context.Context, nodeID int, remote
 		logger.Warningf("agenthub: failed to update heartbeat for node %d: %v", nodeID, err)
 	}
 	s.checkAndTriggerAgentConvergence(nodeID, hb.AppliedRev)
-	s.BroadcastNodesIfConnected()
+	ScheduleNodesBroadcastCoalesced()
 }
 
 func (s *NodeService) HandleAgentOffline(nodeID int, reason string) {
@@ -852,7 +877,7 @@ func (s *NodeService) HandleAgentOffline(nodeID int, reason string) {
 	if err != nil {
 		logger.Warningf("agenthub: failed to mark node %d offline: %v", nodeID, err)
 	}
-	s.BroadcastNodesIfConnected()
+	FlushPanelBroadcastNowAsync(panelBroadcastNodes | panelBroadcastAlerts)
 }
 
 func (s *NodeService) HandleAgentTraffic(_ context.Context, nodeID int, sample agentproto.TrafficSamplePayload) error {
@@ -876,7 +901,7 @@ func (s *NodeService) HandleAgentTraffic(_ context.Context, nodeID int, sample a
 		}
 		for _, tr := range sample.Traffics {
 			if tr != nil && tr.IsInbound && strings.HasPrefix(tr.Tag, "fwd-") && (tr.Up > 0 || tr.Down > 0) {
-				(&ForwardService{}).BroadcastForwardsIfConnected()
+				ScheduleForwardsBroadcastCoalesced()
 				break
 			}
 		}
@@ -1000,7 +1025,37 @@ func (s *NodeService) UpgradeAgentXray(ctx context.Context, nodeID int, version 
 	return updated, nil
 }
 
-const agentEndpointUnsupportedMsg = "该 Agent 版本过旧，不支持在线切换接入地址，请在被控 VPS 上重跑一次安装命令"
+const (
+	agentEndpointUnsupportedMsg = "该 Agent 版本过旧，不支持在线切换接入地址，请在被控 VPS 上重跑一次安装命令"
+	agentEndpointNeeds209Msg    = "当前接入地址启用了 Ed25519 主机密钥与跳过 TLS 域名校验，该节点 Agent 版本低于 2.0.9，请先点击「升级 Agent」升至 2.0.9+ 后再同步接入地址"
+)
+
+func endpointRequiresInsecureMasterKey(req agentproto.UpdateMasterEndpointsRequest) bool {
+	if strings.TrimSpace(req.MasterKey) == "" {
+		return false
+	}
+	if req.InsecureSkipTLSVerify {
+		return true
+	}
+	for _, fb := range req.Fallbacks {
+		if fb.InsecureSkipTLSVerify {
+			return true
+		}
+	}
+	return false
+}
+
+func isAgentVersionBelow209(agentVersion string) bool {
+	trimmed := strings.TrimSpace(agentVersion)
+	if trimmed == "" {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "dev+") || trimmed == "dev" {
+		return false
+	}
+	cmp, ok := compareAgentSemver(trimmed, "2.0.9")
+	return ok && cmp < 0
+}
 
 func (s *NodeService) UpdateAgentMasterEndpoints(ctx context.Context, nodeID int, reqHost string, reqTLS bool) (*model.Node, error) {
 	node, err := s.GetById(nodeID)
@@ -1024,6 +1079,16 @@ func (s *NodeService) UpdateAgentMasterEndpoints(ctx context.Context, nodeID int
 		InsecureSkipTLSVerify: primary.InsecureSkipTLSVerify,
 		Fallbacks:             fallbacks,
 	}
+	db := database.GetDB()
+	if endpointRequiresInsecureMasterKey(req) && isAgentVersionBelow209(node.AgentVersion) {
+		_ = db.Model(model.Node{}).Where("id = ?", nodeID).Updates(map[string]any{
+			"endpoint_sync_state": "upgrade_required",
+			"endpoint_sync_error": agentEndpointNeeds209Msg,
+		}).Error
+		s.BroadcastNodesIfConnected()
+		return nil, common.NewError(agentEndpointNeeds209Msg)
+	}
+
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 25*time.Second)
@@ -1032,7 +1097,6 @@ func (s *NodeService) UpdateAgentMasterEndpoints(ctx context.Context, nodeID int
 
 	var res agentproto.UpdateMasterEndpointsResult
 	callErr := hub.Call(ctx, nodeID, agentproto.MethodUpdateMasterEndpoints, req, &res)
-	db := database.GetDB()
 	switch {
 	case callErr != nil && strings.Contains(callErr.Error(), "unsupported method"):
 		_ = db.Model(model.Node{}).Where("id = ?", nodeID).Updates(map[string]any{
@@ -1141,15 +1205,7 @@ func (s *NodeService) checkAndTriggerAgentConvergence(nodeID int, agentAppliedRe
 }
 
 func (s *NodeService) BroadcastNodesIfConnected() {
-	if !websocket.HasClients() {
-		return
-	}
-	nodes, err := s.GetAll()
-	if err != nil {
-		return
-	}
-	websocket.BroadcastNodes(nodes)
-	BroadcastAlertsIfConnected()
+	FlushPanelBroadcastNow(panelBroadcastNodes | panelBroadcastAlerts)
 }
 
 func (s *NodeService) TriggerDirtyAgentSyncs() {
@@ -1218,7 +1274,9 @@ func (s *NodeService) SyncAgentNode(ctx context.Context, nodeID int) error {
 		updates["xray_state"] = res.XrayState
 		updates["xray_error"] = res.XrayError
 	}
-	_ = db.Model(model.Node{}).Where("id = ?", nodeID).Updates(updates).Error
+	_ = db.Model(model.Node{}).
+		Where("id = ? AND COALESCE(applied_rev, 0) <= ?", nodeID, res.AppliedRev).
+		Updates(updates).Error
 	_ = db.Model(model.Node{}).
 		Where("id = ? AND config_dirty_at = ? AND config_rev = ?", nodeID, dirtyAt, rev).
 		Update("config_dirty", false).Error

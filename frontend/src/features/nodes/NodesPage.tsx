@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
-import { LayoutGrid, List, Plus, RefreshCw, Search } from 'lucide-react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { z } from 'zod';
+import { AlertTriangle, LayoutGrid, List, Plus, RefreshCw, Search } from 'lucide-react';
 import { keys } from '@/api/queryKeys';
+import { fetchForwardsList } from '@/api/queries/useForwardsQuery';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
 import {
   AgentNodeProvisionResultSchema,
+  NodeInboundSummarySchema,
   type AgentNodeProvisionResult,
   type Node,
+  type NodeInboundSummary,
 } from '@/generated/zod';
 import { HttpUtil } from '@/utils';
 import { parseMsg } from '@/utils/zodValidate';
@@ -40,12 +44,49 @@ export default function NodesPage() {
 
   const [syncingId, setSyncingId] = useState<number | null>(null);
   const [deletingNode, setDeletingNode] = useState<Node | null>(null);
+  const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
   const [deleting, setDeleting] = useState(false);
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: keys.nodes.root() });
     void queryClient.invalidateQueries({ queryKey: keys.inbounds.root() });
+    void queryClient.invalidateQueries({ queryKey: keys.forwards.root() });
+    void queryClient.invalidateQueries({ queryKey: keys.alerts.root() });
   }, [queryClient]);
+
+  const { data: deletingNodeInbounds = [] } = useQuery({
+    queryKey: keys.inbounds.byNode(deletingNode?.id ?? 0),
+    queryFn: async (): Promise<NodeInboundSummary[]> => {
+      const msg = await HttpUtil.get(
+        `/panel/api/inbounds/node/${deletingNode!.id}`,
+        undefined,
+        { silent: true },
+      );
+      if (!msg?.success) return [];
+      const parsed = parseMsg(msg, z.array(NodeInboundSummarySchema), 'inbounds/node');
+      return Array.isArray(parsed.obj) ? parsed.obj : [];
+    },
+    enabled: deletingNode != null,
+    staleTime: 8000,
+  });
+
+  const { data: allForwardsForDelete = [] } = useQuery({
+    queryKey: keys.forwards.list(),
+    queryFn: fetchForwardsList,
+    enabled: deletingNode != null,
+    staleTime: 8000,
+  });
+
+  const affectedForwards = useMemo(() => {
+    if (!deletingNode) return [];
+    const targetId = deletingNode.id;
+    return allForwardsForDelete.filter(
+      (f) =>
+        f.relayNodeId === targetId ||
+        f.landingNodeId === targetId ||
+        f.terminalNodeId === targetId,
+    );
+  }, [allForwardsForDelete, deletingNode]);
 
   const countries = useMemo(() => {
     const set = new Set<string>();
@@ -128,13 +169,27 @@ export default function NodesPage() {
     [refresh],
   );
 
+  const openDeleteModal = useCallback((node: Node) => {
+    setDeleteStep(1);
+    setDeletingNode(node);
+  }, []);
+
+  const closeDeleteModal = useCallback(() => {
+    if (deleting) return;
+    setDeletingNode(null);
+    setDeleteStep(1);
+  }, [deleting]);
+
   const confirmDelete = async () => {
     if (!deletingNode) return;
     setDeleting(true);
     try {
-      const msg = await HttpUtil.post(`/panel/api/nodes/del/${deletingNode.id}`);
+      const msg = await HttpUtil.post(`/panel/api/nodes/del/${deletingNode.id}`, {
+        cascade: true,
+      });
       if (msg?.success) {
         setDeletingNode(null);
+        setDeleteStep(1);
         refresh();
       }
     } finally {
@@ -148,10 +203,10 @@ export default function NodesPage() {
       onInstall: openInstall,
       onSync: handleSync,
       onToggleEnable: handleToggleEnable,
-      onDelete: (node) => setDeletingNode(node),
+      onDelete: openDeleteModal,
       syncingId,
     }),
-    [openEdit, openInstall, handleSync, handleToggleEnable, syncingId],
+    [openEdit, openInstall, handleSync, handleToggleEnable, openDeleteModal, syncingId],
   );
 
   return (
@@ -321,24 +376,121 @@ export default function NodesPage() {
       <Modal
         open={deletingNode != null}
         onOpenChange={(open) => {
-          if (!open) setDeletingNode(null);
+          if (!open) closeDeleteModal();
         }}
-        title={`删除节点「${deletingNode?.name ?? ''}」`}
-        description="删除后将断开该节点的 Agent 连接，并移除绑定到该节点的入站配置。此操作不可撤销。"
+        title={
+          deleteStep === 1
+            ? `删除节点「${deletingNode?.name ?? ''}」`
+            : `再次确认彻底删除「${deletingNode?.name ?? ''}」`
+        }
+        description={
+          deleteStep === 1
+            ? '请先核对该节点关联的入站与转发规则影响范围，级联删除后不可恢复。'
+            : '此操作将在同一事务内永久清理该节点及其关联入站、本机与上游转发规则，且无法撤销。'
+        }
         footer={
-          <>
-            <Button variant="secondary" onClick={() => setDeletingNode(null)}>
-              取消
-            </Button>
-            <Button variant="danger" disabled={deleting} onClick={confirmDelete}>
-              {deleting ? '正在删除…' : '确认删除'}
-            </Button>
-          </>
+          deleteStep === 1 ? (
+            <>
+              <Button variant="secondary" onClick={closeDeleteModal}>
+                取消
+              </Button>
+              <Button variant="danger" onClick={() => setDeleteStep(2)}>
+                下一步：确认级联删除
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button
+                variant="secondary"
+                disabled={deleting}
+                onClick={() => setDeleteStep(1)}
+              >
+                上一步
+              </Button>
+              <Button variant="secondary" disabled={deleting} onClick={closeDeleteModal}>
+                取消
+              </Button>
+              <Button variant="danger" disabled={deleting} onClick={confirmDelete}>
+                {deleting ? '正在删除…' : '确认彻底删除'}
+              </Button>
+            </>
+          )
         }
       >
-        <p className="text-xs text-[color:var(--xmb-text-muted)]">
-          若远端服务器仍在运行 `xmb-agent.service`，可在删除后登录服务器执行卸载命令清理。
-        </p>
+        {deleteStep === 1 ? (
+          <div className="space-y-3 text-xs">
+            <div className="xmb-inner space-y-2 p-3">
+              <div className="font-medium text-[color:var(--xmb-text)]">
+                将一并级联删除的关联资源：
+              </div>
+              <ul className="list-disc space-y-1 pl-4 text-[color:var(--xmb-text-muted)]">
+                <li>
+                  关联入站：
+                  <span className="font-semibold text-[color:var(--xmb-text)]">
+                    {Math.max(deletingNode?.inboundCount ?? 0, deletingNodeInbounds.length)}
+                  </span>{' '}
+                  个（含用户挂载绑定与回落规则）
+                  {deletingNodeInbounds.length > 0 ? (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {deletingNodeInbounds.slice(0, 6).map((ib) => (
+                        <span
+                          key={ib.id}
+                          className="rounded bg-[color:var(--xmb-card-solid)] px-1.5 py-0.5 font-mono text-[11px] text-[color:var(--xmb-text)]"
+                        >
+                          {ib.remark || ib.tag}:{ib.port}
+                        </span>
+                      ))}
+                      {deletingNodeInbounds.length > 6 ? (
+                        <span className="text-[11px]">等 {deletingNodeInbounds.length} 个</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </li>
+                <li>
+                  本节点中转及指向该节点的上游转发：
+                  <span className="font-semibold text-[color:var(--xmb-text)]">
+                    {Math.max(deletingNode?.forwardCount ?? 0, affectedForwards.length)}
+                  </span>{' '}
+                  条（上游在线中转机的对应转发端口将自动热移除）
+                  {affectedForwards.length > 0 ? (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {affectedForwards.slice(0, 6).map((fwd) => (
+                        <span
+                          key={fwd.id}
+                          className="rounded bg-[color:var(--xmb-card-solid)] px-1.5 py-0.5 font-mono text-[11px] text-[color:var(--xmb-text)]"
+                        >
+                          {fwd.remark || `fwd-${fwd.id}`} (:{fwd.listenPort})
+                        </span>
+                      ))}
+                      {affectedForwards.length > 6 ? (
+                        <span className="text-[11px]">等 {affectedForwards.length} 条</span>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </li>
+                <li>节点的独立出站分流配置、防火墙规则组与周期流量记录</li>
+              </ul>
+            </div>
+            <p className="text-[color:var(--xmb-text-muted)]">
+              若远端服务器仍在运行 `xmb-agent.service`，可在删除后登录服务器执行卸载命令清理。
+            </p>
+          </div>
+        ) : (
+          <div className="rounded-xl border border-[color:var(--xmb-danger)]/40 bg-[color:var(--xmb-danger)]/10 p-3 text-xs text-[color:var(--xmb-danger)]">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+              <div className="space-y-1">
+                <div className="font-semibold">
+                  即将彻底删除节点「{deletingNode?.name ?? ''}」且不可恢复
+                </div>
+                <div>
+                  共清理 {Math.max(deletingNode?.inboundCount ?? 0, deletingNodeInbounds.length)} 个入站、
+                  {Math.max(deletingNode?.forwardCount ?? 0, affectedForwards.length)} 条关联转发规则（不会删除全局订阅用户本身）。
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );
