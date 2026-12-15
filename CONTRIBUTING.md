@@ -14,7 +14,7 @@ Only Linux amd64 is distributed. Docker, Windows, 386, ARM and s390x release tar
 ## First-time setup
 
 ```bash
-git clone https://github.com/gzjacktang/xmb.git
+git clone https://github.com/whjacksonli/xmb.git
 cd xmb
 
 cp .env.example .env
@@ -272,6 +272,6 @@ also produce a warning. Only native Linux amd64 installations are distributed.
 
 ## Issues
 
-- Bug reports and feature requests: [GitHub Issues](https://github.com/gzjacktang/xmb/issues)
+- Bug reports and feature requests: [GitHub Issues](https://github.com/whjacksonli/xmb/issues)
 
 Before filing a bug, include the OS, Go version, panel version (`/panel/api/server/status` or the dashboard footer), and the relevant excerpt from `x-ui/3xui.log`.

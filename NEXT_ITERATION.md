@@ -5,7 +5,7 @@
 ## 一、项目状态与硬性约束
 
 - **本地路径**：`/Users/wl/Documents/xmb`。严禁读取或修改旧目录 `/Users/wl/Desktop/ai修图/3x-ui-lite`。
-- **远程仓库**：`https://github.com/gzjacktang/xmb`。`main`、`v1.0.0`、`dev-latest` 都已发布，CI 全绿。
+- **远程仓库**：`https://github.com/whjacksonli/xmb`。`main`、`v1.0.0`、`dev-latest` 都已发布，CI 全绿。
 - **AI 协作规则**：以根目录 [AGENTS.md](./AGENTS.md) 为准，Gemini / Antigravity 会自动加载；`CLAUDE.md` 和 `GEMINI.md` 只是指向它的入口。
 
 ## 二、v2 设计文档（必读，按顺序）

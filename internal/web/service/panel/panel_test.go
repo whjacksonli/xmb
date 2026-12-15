@@ -74,16 +74,29 @@ func TestStableUpdateInfo(t *testing.T) {
 }
 
 func TestPanelUpdateSourcesUseFork(t *testing.T) {
-	if want := "https://raw.githubusercontent.com/gzjacktang/xmb/main/update.sh"; panelUpdaterURL != want {
+	t.Setenv("XUI_REPO", "")
+	t.Setenv("XMB_REPO", "")
+	if want := "https://raw.githubusercontent.com/whjacksonli/xmb/main/update.sh"; panelUpdaterURL != want {
 		t.Fatalf("panelUpdaterURL = %q, want %q", panelUpdaterURL, want)
 	}
+	if want := "https://raw.githubusercontent.com/whjacksonli/xmb/main/update.sh"; panelEffectiveUpdaterURL() != want {
+		t.Fatalf("panelEffectiveUpdaterURL() = %q, want %q", panelEffectiveUpdaterURL(), want)
+	}
 	for tag, want := range map[string]string{
-		"":           "https://api.github.com/repos/gzjacktang/xmb/releases/latest",
-		"dev-latest": "https://api.github.com/repos/gzjacktang/xmb/releases/tags/dev-latest",
+		"":           "https://api.github.com/repos/whjacksonli/xmb/releases/latest",
+		"dev-latest": "https://api.github.com/repos/whjacksonli/xmb/releases/tags/dev-latest",
 	} {
 		if got := panelReleaseAPIURL(tag); got != want {
 			t.Errorf("panelReleaseAPIURL(%q) = %q, want %q", tag, got, want)
 		}
+	}
+
+	t.Setenv("XUI_REPO", "customorg/xmb-mirror")
+	if want := "https://raw.githubusercontent.com/customorg/xmb-mirror/main/update.sh"; panelEffectiveUpdaterURL() != want {
+		t.Fatalf("override panelEffectiveUpdaterURL() = %q, want %q", panelEffectiveUpdaterURL(), want)
+	}
+	if want := "https://api.github.com/repos/customorg/xmb-mirror/releases/latest"; panelReleaseAPIURL("") != want {
+		t.Fatalf("override panelReleaseAPIURL = %q, want %q", panelReleaseAPIURL(""), want)
 	}
 }
 

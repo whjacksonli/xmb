@@ -91,9 +91,9 @@ func TestResolveLatestStableTag(t *testing.T) {
 			name, effective, downloadFail, want string
 			ok                                  bool
 		}{
-			{"stable-tag", "https://github.com/gzjacktang/xmb/releases/tag/v3.6.4", "0", "v3.6.4", true},
-			{"no-stable-release", "https://github.com/gzjacktang/xmb/releases", "0", "", false},
-			{"dev-tag-rejected", "https://github.com/gzjacktang/xmb/releases/tag/dev-latest", "0", "", false},
+			{"stable-tag", "https://github.com/whjacksonli/xmb/releases/tag/v3.6.4", "0", "v3.6.4", true},
+			{"no-stable-release", "https://github.com/whjacksonli/xmb/releases", "0", "", false},
+			{"dev-tag-rejected", "https://github.com/whjacksonli/xmb/releases/tag/dev-latest", "0", "", false},
 			{"download-fails", "", "1", "", false},
 		} {
 			t.Run(file+"/"+tc.name, func(t *testing.T) {
@@ -101,11 +101,11 @@ func TestResolveLatestStableTag(t *testing.T) {
 download_release() {
     local last
     for last in "$@"; do :; done
-    [[ "$last" == "https://github.com/gzjacktang/xmb/releases/latest" ]] || { echo "unexpected url $last" >&2; return 99; }
+    [[ "$last" == "https://github.com/whjacksonli/xmb/releases/latest" ]] || { echo "unexpected url $last" >&2; return 99; }
     [[ "$DOWNLOAD_FAIL" != "1" ]] || return 22
     printf '%s' "$TEST_EFFECTIVE"
 }
-xui_github=https://github.com/gzjacktang/xmb
+xui_github=https://github.com/whjacksonli/xmb
 resolve_latest_stable_tag
 `
 				out, err := runUpgradeShell(t, source, "TEST_EFFECTIVE="+tc.effective, "DOWNLOAD_FAIL="+tc.downloadFail)
@@ -346,7 +346,7 @@ download_release() {
 }
 if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
 release=debian
-xui_repo=gzjacktang/xmb
+xui_repo=whjacksonli/xmb
 xui_github=https://example.invalid
 xui_raw=https://example.invalid
 xui_stage_dir=""

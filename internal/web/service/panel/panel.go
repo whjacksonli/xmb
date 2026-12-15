@@ -40,12 +40,10 @@ type PanelUpdateInfo struct {
 }
 
 const (
-	panelRepository      = "gzjacktang/xmb"
+	panelRepository      = "whjacksonli/xmb"
 	panelUpdaterURL      = "https://raw.githubusercontent.com/" + panelRepository + "/main/update.sh"
 	maxPanelUpdaterBytes = 2 << 20
-	// devReleaseTag is the fixed-tag rolling pre-release the CI force-moves to the
-	// newest main commit; the dev update channel installs from it.
-	devReleaseTag = "dev-latest"
+	devReleaseTag        = "dev-latest"
 
 	updateStatePending = "pending"
 	updateStateSuccess = "success"
@@ -67,7 +65,23 @@ type PanelUpdateStatus struct {
 	FinishedAt int64  `json:"finishedAt" example:"1735689612"`
 }
 
-var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
+var (
+	releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
+	panelRepoRegex     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+)
+
+func effectivePanelRepository() string {
+	for _, key := range []string{"XUI_REPO", "XMB_REPO"} {
+		if v := strings.TrimSpace(os.Getenv(key)); panelRepoRegex.MatchString(v) {
+			return v
+		}
+	}
+	return panelRepository
+}
+
+func panelEffectiveUpdaterURL() string {
+	return "https://raw.githubusercontent.com/" + effectivePanelRepository() + "/main/update.sh"
+}
 
 // updateMu guards updateRunning/updateStarted/updateRunID/updatePID, which
 // stop a second self-update from launching while one is still in flight (two
@@ -271,6 +285,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	updateScript := fmt.Sprintf("set -e; trap 'rm -f %s' EXIT; %s %s", shellQuote(scriptPath), shellQuote(bash), shellQuote(scriptPath))
 	runIDEnv := "XUI_UPDATE_RUN_ID=" + strconv.FormatInt(runID, 10)
 	statusFileEnv := "XUI_UPDATE_STATUS_FILE=" + statusFile
+	repoEnv := "XUI_REPO=" + effectivePanelRepository()
 
 	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
 		unitName := fmt.Sprintf("xmb-web-update-%d", time.Now().Unix())
@@ -279,6 +294,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 			"--setenv", "XUI_MAIN_FOLDER="+mainFolder,
 			"--setenv", "XUI_SERVICE="+serviceFolder,
 			"--setenv", "XUI_UPDATE_TAG="+updateTag,
+			"--setenv", repoEnv,
 			"--setenv", runIDEnv,
 			"--setenv", statusFileEnv,
 			"--setenv", proxyEnv,
@@ -305,6 +321,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		"XUI_MAIN_FOLDER="+mainFolder,
 		"XUI_SERVICE="+serviceFolder,
 		"XUI_UPDATE_TAG="+updateTag,
+		repoEnv,
 		runIDEnv,
 		statusFileEnv,
 		proxyEnv,
@@ -381,7 +398,7 @@ func releaseUpdateSlot() {
 
 func downloadPanelUpdater() (string, error) {
 	client := (&service.SettingService{}).NewProxiedHTTPClient(15 * time.Second)
-	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, panelUpdaterURL, nil)
+	req, reqErr := http.NewRequestWithContext(context.Background(), http.MethodGet, panelEffectiveUpdaterURL(), nil)
 	if reqErr != nil {
 		return "", fmt.Errorf("download panel updater: %w", reqErr)
 	}
@@ -461,7 +478,7 @@ func fetchPanelRelease(tag string) (*service.Release, error) {
 }
 
 func panelReleaseAPIURL(tag string) string {
-	base := "https://api.github.com/repos/" + panelRepository + "/releases"
+	base := "https://api.github.com/repos/" + effectivePanelRepository() + "/releases"
 	if tag == "" {
 		return base + "/latest"
 	}

@@ -24,8 +24,9 @@ import (
 )
 
 const (
-	defaultAgentReleaseRepo   = "gzjacktang/xmb"
+	defaultAgentReleaseRepo   = "whjacksonli/xmb"
 	defaultAgentReleaseHost   = "https://github.com"
+	agentThinReleaseAssetName = "xmb-agent-bin-linux-amd64.tar.gz"
 	agentReleaseAssetName     = "xmb-agent-linux-amd64.tar.gz"
 	agentUpgradeMarkerFile    = "upgrade.json"
 	agentUpgradeConfirmWindow = 3 * time.Minute
@@ -222,17 +223,38 @@ func expectedAgentVersionOutput(tag string) string {
 	return strings.TrimPrefix(tag, "v")
 }
 
+func resolveAgentReleaseRepo(reqRepo string) string {
+	if repo := strings.TrimSpace(reqRepo); repo != "" {
+		return repo
+	}
+	if repo := strings.TrimSpace(os.Getenv("XMB_REPO")); repo != "" {
+		return repo
+	}
+	return defaultAgentReleaseRepo
+}
+
+type agentHTTPStatusError struct {
+	URL        string
+	StatusCode int
+}
+
+func (e *agentHTTPStatusError) Error() string {
+	return fmt.Sprintf("download %s: HTTP %d", e.URL, e.StatusCode)
+}
+
+func isAgentDownloadNotFound(err error) bool {
+	var statusErr *agentHTTPStatusError
+	return errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound
+}
+
 func (u *AgentUpgrader) Upgrade(ctx context.Context, req agentproto.UpgradeAgentRequest) (*agentproto.UpgradeAgentResult, error) {
 	tag, err := normalizeAgentReleaseTag(req.Version)
 	if err != nil {
 		return nil, err
 	}
-	repo := strings.TrimSpace(req.Repo)
-	if repo == "" {
-		repo = defaultAgentReleaseRepo
-	}
+	repo := resolveAgentReleaseRepo(req.Repo)
 	if !agentReleaseRepoRegex.MatchString(repo) {
-		return nil, fmt.Errorf("invalid release repo: %q", req.Repo)
+		return nil, fmt.Errorf("invalid release repo: %q", repo)
 	}
 	if tag != "dev-latest" && expectedAgentVersionOutput(tag) == u.currentVersion {
 		return &agentproto.UpgradeAgentResult{FromVersion: u.currentVersion, ToVersion: u.currentVersion}, nil
@@ -263,10 +285,16 @@ func (u *AgentUpgrader) Upgrade(ctx context.Context, req agentproto.UpgradeAgent
 	}
 	defer os.RemoveAll(stageDir)
 
-	archiveURL := fmt.Sprintf("%s/%s/releases/download/%s/%s", strings.TrimRight(u.releaseHost, "/"), repo, tag, agentReleaseAssetName)
-	archivePath := filepath.Join(stageDir, agentReleaseAssetName)
-	if err := u.downloadVerifiedArchive(ctx, archiveURL, archivePath); err != nil {
-		return nil, err
+	baseDownloadURL := fmt.Sprintf("%s/%s/releases/download/%s", strings.TrimRight(u.releaseHost, "/"), repo, tag)
+	archivePath := filepath.Join(stageDir, agentThinReleaseAssetName)
+	if err := u.downloadVerifiedArchive(ctx, baseDownloadURL+"/"+agentThinReleaseAssetName, archivePath); err != nil {
+		if !isAgentDownloadNotFound(err) {
+			return nil, err
+		}
+		archivePath = filepath.Join(stageDir, agentReleaseAssetName)
+		if err := u.downloadVerifiedArchive(ctx, baseDownloadURL+"/"+agentReleaseAssetName, archivePath); err != nil {
+			return nil, err
+		}
 	}
 	stagedBin := filepath.Join(stageDir, "xmb-agent")
 	if err := extractAgentBinary(archivePath, stagedBin); err != nil {
@@ -330,7 +358,7 @@ func (u *AgentUpgrader) fetch(ctx context.Context, url string, limit int64, dst 
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
+		return 0, &agentHTTPStatusError{URL: url, StatusCode: resp.StatusCode}
 	}
 	n, err := io.Copy(dst, io.LimitReader(resp.Body, limit+1))
 	if err != nil {

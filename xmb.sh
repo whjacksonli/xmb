@@ -5,7 +5,7 @@ green='\033[0;32m'
 blue='\033[0;34m'
 yellow='\033[0;33m'
 plain='\033[0m'
-xui_repo="${XUI_REPO:=gzjacktang/xmb}"
+xui_repo="${XUI_REPO:=whjacksonli/xmb}"
 xui_raw="https://raw.githubusercontent.com/${xui_repo}"
 
 #Add some basic function here

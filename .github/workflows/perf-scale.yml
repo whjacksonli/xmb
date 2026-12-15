@@ -1,0 +1,94 @@
+name: Performance Scale Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      scale_sizes:
+        description: "Comma-separated client counts for XUI_SCALE_SIZES"
+        required: false
+        default: "10000,50000"
+        type: string
+      backend:
+        description: "Database backend to benchmark"
+        required: false
+        default: "both"
+        type: choice
+        options:
+          - both
+          - sqlite
+          - postgres
+
+permissions:
+  contents: read
+
+jobs:
+  sqlite-scale:
+    if: inputs.backend == 'both' || inputs.backend == 'sqlite' || inputs.backend == ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache: true
+      - name: Stub internal/web/dist for go:embed
+        run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: Run SQLite scale & regression benchmarks
+        env:
+          XUI_SCALE_TEST: "1"
+          XUI_SCALE_SIZES: ${{ inputs.scale_sizes || '10000,50000' }}
+        run: |
+          set -o pipefail
+          go test ./internal/web/service \
+            -run 'TestAddTrafficPollScale|TestAllAPIsPostgresScale|TestClientPagingSQL|TestForwardBatchSync|TestForwardChainUnified|TestPanelBroadcastCoalescing|TestAgentDropQueue' \
+            -count=1 -v -timeout=30m | tee /tmp/sqlite-scale.log
+          {
+            echo "### SQLite Scale Benchmark (\`XUI_SCALE_SIZES=${XUI_SCALE_SIZES}\`)"
+            echo '```text'
+            grep -E '(seeded N=|steady=|--- PASS:|PASS)' /tmp/sqlite-scale.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  postgres-scale:
+    if: inputs.backend == 'both' || inputs.backend == 'postgres' || inputs.backend == ''
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: xui_scale
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d xui_scale"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.27.x"
+          check-latest: true
+          cache: true
+      - name: Stub internal/web/dist for go:embed
+        run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
+      - name: Run PostgreSQL scale & regression benchmarks
+        env:
+          XUI_DB_TYPE: postgres
+          XUI_DB_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=xui_scale sslmode=disable"
+          XUI_SCALE_SIZES: ${{ inputs.scale_sizes || '10000,50000' }}
+        run: |
+          set -o pipefail
+          go test ./internal/web/service \
+            -run 'TestAddTrafficPollScale|TestAllAPIsPostgresScale|TestClientPagingSQL|TestForwardBatchSync|TestForwardChainUnified|TestPanelBroadcastCoalescing|TestAgentDropQueue' \
+            -count=1 -v -timeout=30m | tee /tmp/postgres-scale.log
+          {
+            echo "### PostgreSQL Scale Benchmark (\`XUI_SCALE_SIZES=${XUI_SCALE_SIZES}\`)"
+            echo '```text'
+            grep -E '(seeded N=|steady=|--- PASS:|PASS)' /tmp/postgres-scale.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

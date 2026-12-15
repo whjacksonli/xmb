@@ -9,7 +9,7 @@ plain='\033[0m'
 AGENT_DIR="/usr/local/xmb-agent"
 CONF_DIR="/etc/xmb-agent"
 SERVICE_FILE="/etc/systemd/system/xmb-agent.service"
-XMB_REPO="${XMB_REPO:=gzjacktang/xmb}"
+XMB_REPO="${XMB_REPO:=whjacksonli/xmb}"
 XMB_GITHUB="https://github.com/${XMB_REPO}"
 DEFAULT_XRAY_TAG="${XMB_XRAY_TAG:=v26.10.31}"
 

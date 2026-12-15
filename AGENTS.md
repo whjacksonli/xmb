@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`xmb`（https://github.com/gzjacktang/xmb）的 AI 协作规则，**唯一权威版本**。
+`xmb`（https://github.com/whjacksonli/xmb）的 AI 协作规则，**唯一权威版本**。
 `CLAUDE.md`、`GEMINI.md`、`frontend/CLAUDE.md` 都只是指向本文件的入口，不要在那些文件里另写规则。
 
 ## 0. 先读这些

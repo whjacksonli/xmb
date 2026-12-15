@@ -45,13 +45,13 @@ XMB 是面向个人与团队多机场景的**以节点和线路为中心的 [Xra
 
 ```bash
 # 安装 / 升级最新正式稳定版
-bash <(curl -Ls https://raw.githubusercontent.com/gzjacktang/xmb/main/install.sh)
+bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.sh)
 
 # 安装 / 升级主分支开发版（dev-latest）
-bash <(curl -Ls https://raw.githubusercontent.com/gzjacktang/xmb/main/install.sh) dev
+bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.sh) dev
 
 # 无人值守安装
-XUI_NONINTERACTIVE=1 bash <(curl -Ls https://raw.githubusercontent.com/gzjacktang/xmb/main/install.sh)
+XUI_NONINTERACTIVE=1 bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.sh)
 ```
 
 安装完成后可执行 `xmb` 打开终端管理菜单；全新安装的随机管理员凭据保存在 `/etc/xmb/install-result.env`。旧版 `/etc/x-ui` 与 `x-ui.service` 会在安装或升级时自动迁移至 `/etc/xmb/xmb.db` 并清理旧服务。
@@ -63,7 +63,7 @@ XUI_NONINTERACTIVE=1 bash <(curl -Ls https://raw.githubusercontent.com/gzjacktan
 3. 复制弹出的一键安装命令，在目标 Debian / Ubuntu 服务器上以 `root` 执行：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gzjacktang/xmb/main/install-agent.sh | sudo bash -s -- \
+curl -fsSL https://raw.githubusercontent.com/whjacksonli/xmb/main/install-agent.sh | sudo bash -s -- \
   --master 'wss://panel.example.com:2053/xmb-agent/ws' \
   --token 'xmbt_...' \
   --pin '<SHA256_BASE64>'

@@ -101,6 +101,11 @@ jobs:
           sha256sum xmb-linux-amd64.tar.gz > xmb-linux-amd64.tar.gz.sha256
           tar -zcf xmb-agent-linux-amd64.tar.gz xmb-agent
           sha256sum xmb-agent-linux-amd64.tar.gz > xmb-agent-linux-amd64.tar.gz.sha256
+          mkdir -p xmb-agent-bin
+          cp xmb-agent/xmb-agent xmb-agent-bin/xmb-agent
+          chmod +x xmb-agent-bin/xmb-agent
+          tar -zcf xmb-agent-bin-linux-amd64.tar.gz -C xmb-agent-bin xmb-agent
+          sha256sum xmb-agent-bin-linux-amd64.tar.gz > xmb-agent-bin-linux-amd64.tar.gz.sha256
       - uses: actions/upload-artifact@v7
         with:
           name: xmb-linux-amd64
@@ -109,6 +114,8 @@ jobs:
             xmb-linux-amd64.tar.gz.sha256
             xmb-agent-linux-amd64.tar.gz
             xmb-agent-linux-amd64.tar.gz.sha256
+            xmb-agent-bin-linux-amd64.tar.gz
+            xmb-agent-bin-linux-amd64.tar.gz.sha256
       - name: Upload tagged panel release
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
         uses: svenstaro/upload-release-action@v2
@@ -125,7 +132,7 @@ jobs:
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           tag: ${{ github.ref_name }}
-          file: xmb-agent-linux-amd64.tar.gz*
+          file: xmb-agent*linux-amd64.tar.gz*
           file_glob: true
           overwrite: true
           prerelease: false
@@ -167,12 +174,12 @@ jobs:
             return 1
           }
           short="${COMMIT::8}"
-          notes="XMB Linux amd64 双产物滚动构建（主控 xmb-linux-amd64.tar.gz + 被控节点 xmb-agent-linux-amd64.tar.gz），可在主控面板更新入口或 install.sh / install-agent.sh 直接安装升级。
+          notes="XMB Linux amd64 滚动构建（主控 xmb-linux-amd64.tar.gz + 被控节点完整包 xmb-agent-linux-amd64.tar.gz + Agent 轻量升级包 xmb-agent-bin-linux-amd64.tar.gz），可在主控面板更新入口或 install.sh / install-agent.sh 直接安装升级。
 
           commit=${COMMIT}
           built=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
-          内置 Xray-core 26.10.31。主控与 Agent 安装包均来自 gzjacktang/xmb，与单机项目 gzjacktang/3x-ui 独立隔离。
+          内置 Xray-core 26.10.31。主控与 Agent 安装包均来自 whjacksonli/xmb，与单机项目 gzjacktang/3x-ui 独立隔离。
 
           已有数据库、登录凭据、路径和证书保留；升级前务必备份数据库，迁移失败会停止升级，不会自动回滚数据库。
 
@@ -194,7 +201,7 @@ jobs:
           # Remove stale packages for platforms this fork no longer supports.
           gh release view dev-latest --json assets --jq '.assets[].name' | while IFS= read -r asset; do
             case "$asset" in
-              xmb-linux-amd64.tar.gz|xmb-linux-amd64.tar.gz.sha256|xmb-agent-linux-amd64.tar.gz|xmb-agent-linux-amd64.tar.gz.sha256) ;;
+              xmb-linux-amd64.tar.gz|xmb-linux-amd64.tar.gz.sha256|xmb-agent-linux-amd64.tar.gz|xmb-agent-linux-amd64.tar.gz.sha256|xmb-agent-bin-linux-amd64.tar.gz|xmb-agent-bin-linux-amd64.tar.gz.sha256) ;;
               xmb-linux-*|x-ui-linux-*|x-ui-windows-*|xmb-agent-*) retry gh release delete-asset dev-latest "$asset" --yes ;;
             esac
           done
