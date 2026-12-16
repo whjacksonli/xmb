@@ -31,14 +31,6 @@ func HasClients() bool {
 	return hub != nil && hub.GetClientCount() > 0
 }
 
-// BroadcastStatus broadcasts server status update to all connected clients.
-func BroadcastStatus(status any) {
-	if hub := GetHub(); hub != nil {
-		hub.Broadcast(MessageTypeStatus, status)
-	}
-}
-
-// BroadcastTraffic broadcasts traffic statistics update to all connected clients.
 func BroadcastTraffic(traffic any) {
 	if hub := GetHub(); hub != nil {
 		hub.Broadcast(MessageTypeTraffic, traffic)
@@ -63,9 +55,6 @@ func BroadcastInbounds(inbounds any) {
 	}
 }
 
-// BroadcastNodes broadcasts the fresh node list to all connected clients.
-// Pushed by NodeHeartbeatJob at the end of each 10s tick so the Nodes page
-// reflects status / latency / cpu / mem updates without polling.
 func BroadcastNodes(nodes any) {
 	if hub := GetHub(); hub != nil {
 		hub.Broadcast(MessageTypeNodes, nodes)

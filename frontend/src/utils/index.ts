@@ -714,30 +714,6 @@ export class Utils {
   }
 }
 
-export class CookieManager {
-  static getCookie(cname: string): string {
-    const name = cname + '=';
-    const ca = document.cookie.split(';');
-    for (let c of ca) {
-      c = c.trim();
-      if (c.indexOf(name) === 0) {
-        return decodeURIComponent(c.substring(name.length, c.length));
-      }
-    }
-    return '';
-  }
-
-  static setCookie(cname: string, cvalue: string, exdays?: number): void {
-    let expires = '';
-    if (exdays) {
-      const d = new Date();
-      d.setTime(d.getTime() + exdays * 24 * 60 * 60 * 1000);
-      expires = 'expires=' + d.toUTCString() + ';';
-    }
-    document.cookie = cname + '=' + encodeURIComponent(cvalue) + ';' + expires + 'path=/';
-  }
-}
-
 const COLORS = {
   success: '#389e0a',
   warning: '#faad14',
@@ -800,122 +776,11 @@ export class ColorUtils {
   }
 }
 
-export class ArrayUtils {
-  static doAllItemsExist<T>(array1: T[], array2: T[]): boolean {
-    return array1.every((item) => array2.includes(item));
-  }
-}
-
-export interface BuildURLOptions {
-  host?: string;
-  port?: string;
-  isTLS?: boolean;
-  base: string;
-  path: string;
-}
-
-export class URLBuilder {
-  static buildURL({ host, port, isTLS, base, path }: BuildURLOptions): string {
-    if (!host || host.length === 0) host = window.location.hostname;
-    if (!port || port.length === 0) port = window.location.port;
-    if (isTLS === undefined) isTLS = window.location.protocol === 'https:';
-
-    const protocol = isTLS ? 'https:' : 'http:';
-    let portPart = String(port);
-    if (portPart === '' || (isTLS && portPart === '443') || (!isTLS && portPart === '80')) {
-      portPart = '';
-    } else {
-      portPart = `:${portPart}`;
-    }
-
-    return `${protocol}//${host}${portPart}${base}${path}`;
-  }
-}
-
-export interface SupportedLanguage {
-  name: string;
-  value: string;
-  icon: string;
-}
-
-export class LanguageManager {
-  static readonly supportedLanguages: readonly SupportedLanguage[] = [
-    { name: 'English', value: 'en-US', icon: '🇺🇸' },
-    { name: '简体中文', value: 'zh-CN', icon: '🇨🇳' },
-  ];
-
-  static getLanguage(): string {
-    let lang = CookieManager.getCookie('lang');
-    if (lang) return lang;
-
-    if (window.navigator) {
-      const nav = window.navigator as Navigator & { userLanguage?: string };
-      lang = nav.language || nav.userLanguage || '';
-
-      const simularLangs: [string, string][] = [
-        ['en', 'en-US'],
-        ['zh', 'zh-CN'],
-      ];
-
-      simularLangs.forEach((pair) => {
-        if (lang === pair[0]) {
-          lang = pair[1];
-        }
-      });
-
-      if (LanguageManager.isSupportLanguage(lang)) {
-        CookieManager.setCookie('lang', lang, 365);
-      } else {
-        CookieManager.setCookie('lang', 'en-US', 365);
-        window.location.reload();
-      }
-    } else {
-      CookieManager.setCookie('lang', 'en-US', 365);
-      window.location.reload();
-    }
-
-    return lang;
-  }
-
-  static setLanguage(language: string): void {
-    if (!LanguageManager.isSupportLanguage(language)) {
-      language = 'en-US';
-    }
-    CookieManager.setCookie('lang', language, 365);
-    window.location.reload();
-  }
-
-  static isSupportLanguage(language: string): boolean {
-    return LanguageManager.supportedLanguages.some((lang) => lang.value === language);
-  }
-}
-
-export class FileManager {
-  static downloadTextFile(content: BlobPart, filename: string = 'file.txt', options: BlobPropertyBag = { type: 'text/plain' }): void {
-    const link = window.document.createElement('a');
-    link.download = filename;
-    link.style.border = '0';
-    link.style.padding = '0';
-    link.style.margin = '0';
-    link.style.position = 'absolute';
-    link.style.left = '-9999px';
-    link.style.top = `${window.pageYOffset || window.document.documentElement.scrollTop}px`;
-    link.href = URL.createObjectURL(new Blob([content], options));
-    link.click();
-    URL.revokeObjectURL(link.href);
-    link.remove();
-  }
-}
-
-export type CalendarKind = 'gregorian' | 'jalalian';
-
 export class IntlUtil {
-  static formatDate(date: string | number | Date | null | undefined, calendar: CalendarKind = 'gregorian'): string {
+  static formatDate(date: string | number | Date | null | undefined): string {
     if (date == null) return '';
     const d = new Date(date);
     if (!isFinite(d.getTime())) return '';
-    const language = LanguageManager.getLanguage();
-    const locale = calendar === 'jalalian' ? 'fa-IR' : language;
 
     const intlOptions: Intl.DateTimeFormatOptions = {
       year: 'numeric',
@@ -927,19 +792,18 @@ export class IntlUtil {
       hour12: false,
     };
 
-    const intl = new Intl.DateTimeFormat(locale, intlOptions);
+    const intl = new Intl.DateTimeFormat('zh-CN', intlOptions);
     return intl.format(d);
   }
 
   static formatRelativeTime(date: number | null | undefined): string {
     if (date == null) return '';
     if (!isFinite(date)) return '';
-    const language = LanguageManager.getLanguage();
     const now = new Date();
     const diff = date < 0
       ? Math.round(date / (1000 * 60 * 60 * 24))
       : Math.round((date - now.getTime()) / (1000 * 60 * 60 * 24));
-    const formatter = new Intl.RelativeTimeFormat(language, { numeric: 'auto' });
+    const formatter = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
     return formatter.format(diff, 'day');
   }
 }

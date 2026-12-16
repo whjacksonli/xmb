@@ -1,6 +1,5 @@
 export const keys = {
   server: {
-    status: () => ['server', 'status'] as const,
     fail2banStatus: () => ['server', 'fail2banStatus'] as const,
   },
   nodes: {
@@ -15,12 +14,6 @@ export const keys = {
   alerts: {
     root: () => ['alerts'] as const,
     list: () => ['alerts', 'list'] as const,
-  },
-  hosts: {
-    root: () => ['hosts'] as const,
-    list: () => ['hosts', 'list'] as const,
-    byInbound: (inboundId: number) => ['hosts', 'byInbound', inboundId] as const,
-    tags: () => ['hosts', 'tags'] as const,
   },
   settings: {
     root: () => ['settings'] as const,
@@ -41,7 +34,6 @@ export const keys = {
     onlinesByGuid: () => ['clients', 'onlinesByGuid'] as const,
     activeInbounds: () => ['clients', 'activeInbounds'] as const,
     lastOnline: () => ['clients', 'lastOnline'] as const,
-    groups: () => ['clients', 'groups'] as const,
   },
   xray: {
     root: () => ['xray'] as const,
