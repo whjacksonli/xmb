@@ -34,6 +34,7 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Modal } from '@/components/ui/dialog';
 import { GlassCard, InnerTile } from '@/components/xmb/GlassCard';
+import { PanelUpdateCard } from './PanelUpdateCard';
 
 interface ApiTokenRow {
   id: number;
@@ -865,6 +866,7 @@ export default function SettingsPage() {
 
         <TabsContent value="backup">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <PanelUpdateCard />
             <GlassCard className="space-y-3">
               <div className="text-sm font-semibold text-[color:var(--xmb-text)]">数据库备份与恢复</div>
               <p className="text-xs text-[color:var(--xmb-text-muted)]">

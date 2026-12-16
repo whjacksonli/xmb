@@ -59,10 +59,17 @@ const (
 // Number.MAX_SAFE_INTEGER), which would let two different runs round to the
 // same value on the wire and defeat the whole point of this field.
 type PanelUpdateStatus struct {
-	RunID      string `json:"runId" example:"1735689600123456789"`
-	State      string `json:"state" example:"success"`
-	ExitCode   int    `json:"exitCode" example:"0"`
-	FinishedAt int64  `json:"finishedAt" example:"1735689612"`
+	RunID         string `json:"runId" example:"1735689600123456789"`
+	State         string `json:"state" example:"success"`
+	ExitCode      int    `json:"exitCode" example:"0"`
+	FinishedAt    int64  `json:"finishedAt" example:"1735689612"`
+	Phase         string `json:"phase,omitempty" example:"done"`
+	Reason        string `json:"reason,omitempty" example:""`
+	RollbackState string `json:"rollbackState,omitempty" example:"not_needed"`
+	BackupPath    string `json:"backupPath,omitempty" example:"/var/backups/xmb/upgrade-20261216-120000"`
+	RecoveryHint  string `json:"recoveryHint,omitempty" example:""`
+	TargetVersion string `json:"targetVersion,omitempty" example:"v2.1.0"`
+	UpdatedAt     int64  `json:"updatedAt,omitempty" example:"1735689612"`
 }
 
 var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
@@ -273,6 +280,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	}
 	updateScript := fmt.Sprintf("set -e; trap 'rm -f %s' EXIT; %s %s", shellQuote(scriptPath), shellQuote(bash), shellQuote(scriptPath))
 	envPairs := buildPanelUpdateEnvPairs(mainFolder, serviceFolder, updateTag, effectivePanelRepository(), runID, statusFile, proxyURL)
+	writePendingUpdateStatus(statusFile, runID, updateTag)
 
 	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
 		unitName := fmt.Sprintf("xmb-web-update-%d", time.Now().Unix())
@@ -590,4 +598,32 @@ func normalizeVersionTag(version string) string {
 
 func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func writePendingUpdateStatus(statusFile string, runID int64, targetVersion string) {
+	if strings.TrimSpace(statusFile) == "" {
+		return
+	}
+	dir := filepath.Dir(statusFile)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return
+	}
+	now := time.Now().Unix()
+	payload, err := json.Marshal(PanelUpdateStatus{
+		RunID:         strconv.FormatInt(runID, 10),
+		State:         updateStatePending,
+		ExitCode:      0,
+		FinishedAt:    0,
+		Phase:         "starting",
+		TargetVersion: targetVersion,
+		UpdatedAt:     now,
+	})
+	if err != nil {
+		return
+	}
+	tmpPath := fmt.Sprintf("%s.tmp.%d", statusFile, os.Getpid())
+	if err := os.WriteFile(tmpPath, append(payload, '\n'), 0o644); err != nil {
+		return
+	}
+	_ = os.Rename(tmpPath, statusFile)
 }

@@ -160,3 +160,41 @@ func TestUpdatePanel_InvalidDevValueRejectedBeforeLaunch(t *testing.T) {
 		t.Fatalf("updatePanel error response must not carry an obj/runId: got %s", env.Obj)
 	}
 }
+
+func TestGetUpdateStatus_ExtendedPhaseReasonAndRollbackFields(t *testing.T) {
+	newHostTestDB(t)
+	engine := newPanelUpdateTestEngine()
+
+	statusPath := config.GetUpdateStatusFilePath()
+	body := `{"runId":"1735689600987654321","state":"failed","exitCode":2,"finishedAt":1735689700,"phase":"healthcheck","reason":"新版主控启动后健康检查未通过","rollbackState":"restored","backupPath":"/var/backups/xmb/upgrade-20261216","recoveryHint":"已恢复旧版程序","targetVersion":"v2.1.0","updatedAt":1735689700}`
+	if err := os.WriteFile(statusPath, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := doPanelUpdateReq(t, engine, http.MethodGet, "/panel/api/server/getUpdateStatus")
+	if !env.Success {
+		t.Fatalf("getUpdateStatus failed: msg=%s", env.Msg)
+	}
+	var status struct {
+		RunID         string `json:"runId"`
+		State         string `json:"state"`
+		ExitCode      int    `json:"exitCode"`
+		FinishedAt    int64  `json:"finishedAt"`
+		Phase         string `json:"phase"`
+		Reason        string `json:"reason"`
+		RollbackState string `json:"rollbackState"`
+		BackupPath    string `json:"backupPath"`
+		RecoveryHint  string `json:"recoveryHint"`
+		TargetVersion string `json:"targetVersion"`
+		UpdatedAt     int64  `json:"updatedAt"`
+	}
+	if err := json.Unmarshal(env.Obj, &status); err != nil {
+		t.Fatalf("decode extended status: %v, body=%s", err, env.Obj)
+	}
+	if status.RunID != "1735689600987654321" || status.State != "failed" || status.ExitCode != 2 ||
+		status.Phase != "healthcheck" || status.RollbackState != "restored" ||
+		status.BackupPath != "/var/backups/xmb/upgrade-20261216" || status.TargetVersion != "v2.1.0" ||
+		status.Reason == "" || status.RecoveryHint == "" {
+		t.Fatalf("unexpected extended status: %+v", status)
+	}
+}

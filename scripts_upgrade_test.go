@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -322,6 +323,13 @@ func TestUpgradeFailuresAndMigrationOrdering(t *testing.T) {
 			if err := os.WriteFile(custom, []byte("keep"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			etcDir := filepath.Join(dir, "etc")
+			if err := os.MkdirAll(etcDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("sqlite-db-seed"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			actions := filepath.Join(dir, "actions")
 			update := strings.ReplaceAll(upgradeScriptFunction(t, "update.sh", "update_xmb"), "/usr/bin/xmb", filepath.Join(dir, "cli"))
 			source := upgradeScriptFunction(t, "update.sh", "resolve_xmb_env") + "\n" +
@@ -358,7 +366,10 @@ xmb_raw=https://example.invalid
 xmb_stage_dir=""
 update_xmb
 `
-			out, err := runCleanUpgradeShell(t, source, "XUI_UPDATE_TAG=dev-latest", "xmb_folder="+panel, "TEST_ACTIONS="+actions, "TEST_ARCHIVE="+archive,
+			out, err := runCleanUpgradeShell(t, source, "XUI_UPDATE_TAG=dev-latest", "xmb_folder="+panel,
+				"XMB_DB_FOLDER="+filepath.Join(dir, "etc"), "XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "update.lock"),
+				"XMB_UPDATE_BACKUP_DIR="+filepath.Join(dir, "backups"),
+				"TEST_ACTIONS="+actions, "TEST_ARCHIVE="+archive,
 				"TEST_DIGEST="+fmt.Sprintf("%x", sha256.Sum256(payload)), "TEST_DOWNLOAD_FAIL="+tc.downloadFail, "TEST_MIGRATION_EXIT="+tc.migrationExit)
 			if (err == nil) != tc.wantSuccess {
 				t.Fatalf("success=%v, want %v: %s (%v)", err == nil, tc.wantSuccess, out, err)
@@ -698,6 +709,1392 @@ _should_preserve_installed_xray "$TEST_INSTALLED" "$TEST_CANDIDATE" "$TEST_BIN_D
 					t.Fatalf("preserve=%v, want %v (out=%q err=%v)", err == nil, tc.preserve, out, err)
 				}
 			})
+		}
+	})
+}
+
+func updateHarnessFunctions(t *testing.T) string {
+	t.Helper()
+	names := []string{
+		"resolve_xmb_env",
+		"_sanitize_status_text",
+		"_json_escape",
+		"_canonical_path",
+		"_path_is_same_or_child",
+		"_paths_overlap",
+		"_validate_path_boundaries",
+		"_write_update_status",
+		"_set_update_phase",
+		"_fail",
+		"_default_lock_file",
+		"_file_mtime_epoch",
+		"_write_mkdir_lock_pid",
+		"acquire_update_lock",
+		"release_update_lock",
+		"_should_skip_status_clobber_on_lock_conflict",
+		"_report_update_exit",
+		"verify_release_archive",
+		"xmb_env_file_path",
+		"load_xmb_env",
+		"_reload_env_after_legacy_migration",
+		"resolve_db_backend",
+		"resolve_db_folder",
+		"resolve_sqlite_db_file",
+		"resolve_backup_root",
+		"_available_kb_for_path",
+		"_dir_size_kb",
+		"check_partition_space",
+		"check_update_preflight",
+		"_split_pg_dsn",
+		"_run_pg_dump_safe",
+		"_capture_db_schema_fingerprint",
+		"_write_restore_guide",
+		"_prune_old_backups",
+		"backup_current_installation",
+		"_probe_panel_port",
+		"verify_panel_health",
+		"restore_previous_program",
+		"migrate_legacy_xui",
+		"config_after_update",
+		"_xray_version_of",
+		"_version_gt",
+		"_should_preserve_installed_xray",
+		"_install_xmb_service_unit",
+		"update_xmb",
+	}
+	var b strings.Builder
+	for _, name := range names {
+		b.WriteString(upgradeScriptFunction(t, "update.sh", name))
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+func makeUpgradeArchiveWithBinary(t *testing.T, dir, xmbScript, cliScript string) (string, string) {
+	t.Helper()
+	file := filepath.Join(dir, "candidate-v2.tar.gz")
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tw := tar.NewWriter(gz)
+	files := map[string]string{
+		"xmb/xmb":                  xmbScript,
+		"xmb/xmb.sh":               cliScript,
+		"xmb/bin/xray-linux-amd64": "new-xray-bin",
+		"xmb/xmb.service.debian":   "[Unit]\nDescription=XMB New\n[Service]\nExecStart=/usr/local/xmb/xmb\n",
+	}
+	for name, content := range files {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(content))}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, closeFn := range []func() error{tw.Close, gz.Close, f.Close} {
+		if err := closeFn(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file, fmt.Sprintf("%x", sha256.Sum256(payload))
+}
+
+func TestUpdateLockPreventsConcurrentRuns(t *testing.T) {
+	t.Run("active lock blocks concurrent run without overwriting active status", func(t *testing.T) {
+		dir := t.TempDir()
+		lockFile := filepath.Join(dir, "xmb-update.lock")
+		sharedStatus := filepath.Join(dir, "update-status.json")
+		staleLockDir := lockFile + ".d"
+		if err := os.MkdirAll(staleLockDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(staleLockDir, "pid"), []byte("999999\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_update_run_id="1735689600111222333"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+trap _report_update_exit EXIT
+acquire_update_lock
+_set_update_phase "download" ""
+if bash -c "$TEST_CHILD_SCRIPT"; then
+    echo "second run unexpectedly succeeded" >&2
+    exit 9
+fi
+grep -q '"runId":"1735689600111222333"' "$TEST_STATUS" || { echo "active status clobbered" >&2; exit 10; }
+grep -q '"state":"pending"' "$TEST_STATUS" || { echo "active pending state clobbered" >&2; exit 11; }
+exit 0
+`
+		child := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_update_run_id="1735689600999888777"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+trap _report_update_exit EXIT
+acquire_update_lock
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_LOCK_BACKEND=mkdir",
+			"XMB_UPDATE_LOCK_FILE="+lockFile,
+			"TEST_PANEL="+filepath.Join(dir, "xmb"),
+			"TEST_SYSTEMD="+filepath.Join(dir, "systemd"),
+			"TEST_STATUS="+sharedStatus,
+			"TEST_CHILD_SCRIPT="+child,
+		)
+		if err != nil {
+			t.Fatalf("lock test failed: %s (%v)", out, err)
+		}
+		if _, err := os.Stat(staleLockDir); !os.IsNotExist(err) {
+			t.Fatalf("expected lock dir released on parent exit, stat err=%v", err)
+		}
+		raw, err := os.ReadFile(sharedStatus)
+		if err != nil {
+			t.Fatalf("read shared status: %v", err)
+		}
+		var st struct {
+			RunID string `json:"runId"`
+			State string `json:"state"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode shared status: %v body=%s", err, raw)
+		}
+		if st.RunID != "1735689600111222333" || st.State != "success" {
+			t.Fatalf("parent status unexpectedly affected: %+v", st)
+		}
+	})
+
+	t.Run("fresh pid-less mkdir lock is not deleted by concurrent contender", func(t *testing.T) {
+		dir := t.TempDir()
+		lockFile := filepath.Join(dir, "xmb-update.lock")
+		lockDir := lockFile + ".d"
+		if err := os.MkdirAll(lockDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		statusFile := filepath.Join(dir, "update-status.json")
+		initialStatus := `{"runId":"1735689600111222333","state":"pending","exitCode":0,"finishedAt":0,"phase":"backup"}`
+		if err := os.WriteFile(statusFile, []byte(initialStatus), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_update_run_id="1735689600888777666"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+trap _report_update_exit EXIT
+acquire_update_lock
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_LOCK_BACKEND=mkdir",
+			"XMB_UPDATE_LOCK_GRACE_SECS=30",
+			"XMB_UPDATE_LOCK_FILE="+lockFile,
+			"TEST_PANEL="+filepath.Join(dir, "xmb"),
+			"TEST_SYSTEMD="+filepath.Join(dir, "systemd"),
+			"TEST_STATUS="+statusFile,
+		)
+		if err == nil {
+			t.Fatalf("expected contender to fail against fresh pid-less lock: %s", out)
+		}
+		if _, statErr := os.Stat(lockDir); statErr != nil {
+			t.Fatalf("contender deleted fresh pid-less lock dir: %v", statErr)
+		}
+		afterStatus, err := os.ReadFile(statusFile)
+		if err != nil || string(afterStatus) != initialStatus {
+			t.Fatalf("contender modified active status file: got %q, want %q", afterStatus, initialStatus)
+		}
+	})
+}
+
+func TestUpdatePreflightDiskSpaceAndPostgresPrereqs(t *testing.T) {
+	t.Run("insufficient space aborts before stop", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		if err := os.MkdirAll(filepath.Join(panel, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		statusFile := filepath.Join(dir, "update-status.json")
+		actions := filepath.Join(dir, "actions")
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456789"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+systemctl() { echo "systemctl $*" >> "$TEST_ACTIONS"; }
+df() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/mock 100000 95000 5000 95%% /\n'; }
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_TAG=v2.1.0",
+			"XMB_DB_FOLDER="+filepath.Join(dir, "etc"),
+			"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+			"XMB_UPDATE_BACKUP_DIR="+filepath.Join(dir, "backups"),
+			"XMB_ENV_FILE="+filepath.Join(dir, "missing-env"),
+			"TEST_PANEL="+panel,
+			"TEST_SYSTEMD="+filepath.Join(dir, "systemd"),
+			"TEST_STATUS="+statusFile,
+			"TEST_ACTIONS="+actions,
+		)
+		if err == nil {
+			t.Fatalf("expected insufficient space failure, got success: %s", out)
+		}
+		if act, _ := os.ReadFile(actions); len(act) != 0 {
+			t.Fatalf("preflight failure touched service: %s", act)
+		}
+		raw, err := os.ReadFile(statusFile)
+		if err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		var st struct {
+			State         string `json:"state"`
+			Phase         string `json:"phase"`
+			RollbackState string `json:"rollbackState"`
+			Reason        string `json:"reason"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode status: %v body=%s", err, raw)
+		}
+		if st.State != "failed" || st.Phase != "preflight" || st.RollbackState != "not_needed" || !strings.Contains(st.Reason, "可用空间不足") {
+			t.Fatalf("unexpected preflight status: %+v", st)
+		}
+	})
+
+	t.Run("postgres without pg_dump aborts safely before stop", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		if err := os.MkdirAll(filepath.Join(panel, "bin"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		envFile := filepath.Join(dir, "default-xmb")
+		if err := os.WriteFile(envFile, []byte("XMB_DB_TYPE=postgres\nXMB_DB_DSN=postgres://xmbuser:SuperSecret99@127.0.0.1:5432/xmb?sslmode=disable\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		statusFile := filepath.Join(dir, "update-status.json")
+		actions := filepath.Join(dir, "actions")
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456790"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+systemctl() { echo "systemctl $*" >> "$TEST_ACTIONS"; }
+command() {
+    if [[ "$1" == "-v" && "$2" == "pg_dump" ]]; then return 1; fi
+    builtin command "$@"
+}
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_TAG=v2.1.0",
+			"XMB_ENV_FILE="+envFile,
+			"XMB_DB_FOLDER="+filepath.Join(dir, "etc"),
+			"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+			"XMB_UPDATE_BACKUP_DIR="+filepath.Join(dir, "backups"),
+			"XMB_UPDATE_MIN_STAGE_KB=1",
+			"XMB_UPDATE_MIN_INSTALL_KB=1",
+			"XMB_UPDATE_MIN_BACKUP_KB=1",
+			"TEST_PANEL="+panel,
+			"TEST_SYSTEMD="+filepath.Join(dir, "systemd"),
+			"TEST_STATUS="+statusFile,
+			"TEST_ACTIONS="+actions,
+		)
+		if err == nil {
+			t.Fatalf("expected pg_dump missing failure, got success: %s", out)
+		}
+		if strings.Contains(out, "SuperSecret99") {
+			t.Fatalf("output leaked postgres password: %s", out)
+		}
+		if act, _ := os.ReadFile(actions); len(act) != 0 {
+			t.Fatalf("missing pg_dump touched service: %s", act)
+		}
+		raw, err := os.ReadFile(statusFile)
+		if err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		if strings.Contains(string(raw), "SuperSecret99") {
+			t.Fatalf("status file leaked postgres password: %s", raw)
+		}
+		if !strings.Contains(string(raw), "pg_dump") {
+			t.Fatalf("status file missing pg_dump explanation: %s", raw)
+		}
+	})
+}
+
+func TestUpdateBackupSQLiteWALAndPostgresNative(t *testing.T) {
+	t.Run("sqlite wal backup stored outside stage dir and survives cleanup", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		etcDir := filepath.Join(dir, "etc")
+		systemdDir := filepath.Join(dir, "systemd")
+		backupRoot := filepath.Join(dir, "backups")
+		cliPath := filepath.Join(dir, "cli-xmb")
+		envFile := filepath.Join(dir, "default-xmb")
+		statusFile := filepath.Join(dir, "update-status.json")
+		for _, d := range []string{filepath.Join(panel, "bin"), etcDir, systemdDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\necho old-bin\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(panel, "bin", "config.json"), []byte(`{"secret":"ok"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cliPath, []byte("#!/bin/bash\necho old-cli\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(systemdDir, "xmb.service"), []byte("[Unit]\nDescription=Old\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(envFile, []byte("XMB_DB_TYPE=sqlite\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("sqlite-main-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db-wal"), []byte("sqlite-wal-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db-shm"), []byte("sqlite-shm-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		newBin := `#!/bin/bash
+case "$*" in
+  migrate) exit 0 ;;
+  'setting -show true') printf 'hasDefaultCredential: false\nport: 2053\nwebBasePath: /panel/\n' ;;
+  'setting -getCert true') printf 'cert: \n' ;;
+  *) exit 99 ;;
+esac
+`
+		archive, digest := makeUpgradeArchiveWithBinary(t, dir, newBin, "#!/bin/bash\necho new-cli\n")
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456791"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+setup_fail2ban() { :; }
+chown() { :; }
+systemctl() { :; }
+command() {
+    if [[ "$1" == "-v" && "$2" == "sqlite3" ]]; then return 1; fi
+    builtin command "$@"
+}
+download_release() {
+    local output url
+    while [[ $# -gt 0 ]]; do
+        case "$1" in -o) output="$2"; shift 2 ;; *) url="$1"; shift ;; esac
+    done
+    if [[ "$url" == *.sha256 ]]; then
+        printf '%s  panel.tar.gz\n' "$TEST_DIGEST" > "$output"
+    else
+        cp "$TEST_ARCHIVE" "$output"
+    fi
+}
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_TAG=v2.1.0",
+			"XMB_CLI_PATH="+cliPath,
+			"XMB_ENV_FILE="+envFile,
+			"XMB_DB_FOLDER="+etcDir,
+			"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+			"XMB_UPDATE_BACKUP_DIR="+backupRoot,
+			"XMB_UPDATE_MIN_STAGE_KB=1",
+			"XMB_UPDATE_MIN_INSTALL_KB=1",
+			"XMB_UPDATE_MIN_BACKUP_KB=1",
+			"TEST_PANEL="+panel,
+			"TEST_SYSTEMD="+systemdDir,
+			"TEST_STATUS="+statusFile,
+			"TEST_ARCHIVE="+archive,
+			"TEST_DIGEST="+digest,
+		)
+		if err != nil {
+			t.Fatalf("sqlite WAL upgrade failed: %s (%v)", out, err)
+		}
+		raw, err := os.ReadFile(statusFile)
+		if err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		var st struct {
+			State      string `json:"state"`
+			Phase      string `json:"phase"`
+			BackupPath string `json:"backupPath"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		if st.State != "success" || st.Phase != "done" || st.BackupPath == "" {
+			t.Fatalf("unexpected status: %+v", st)
+		}
+		if !strings.HasPrefix(st.BackupPath, backupRoot) {
+			t.Fatalf("backupPath %q not inside backupRoot %q", st.BackupPath, backupRoot)
+		}
+		for _, rel := range []string{
+			"app/xmb",
+			"app/bin/config.json",
+			"cli/xmb",
+			"unit/xmb.service",
+			"config/default-xmb",
+			"db/xmb.db",
+			"db/xmb.db-wal",
+			"db/xmb.db-shm",
+			"RESTORE.txt",
+		} {
+			if _, err := os.Stat(filepath.Join(st.BackupPath, rel)); err != nil {
+				t.Fatalf("expected backup artifact %s missing: %v", rel, err)
+			}
+		}
+		if fi, err := os.Stat(st.BackupPath); err == nil && fi.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("backup dir permissions too open: %o", fi.Mode().Perm())
+		}
+	})
+
+	t.Run("postgres native pg_dump hides password from argv and restarts service on dump failure", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		binDir := filepath.Join(dir, "mockbin")
+		systemdDir := filepath.Join(dir, "systemd")
+		backupRoot := filepath.Join(dir, "backups")
+		envFile := filepath.Join(dir, "default-xmb")
+		argsLog := filepath.Join(dir, "pg_dump_args")
+		pwLog := filepath.Join(dir, "pg_dump_pw")
+		actions := filepath.Join(dir, "actions")
+		statusFile := filepath.Join(dir, "update-status.json")
+		for _, d := range []string{filepath.Join(panel, "bin"), binDir, systemdDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(envFile, []byte("XMB_DB_TYPE=postgres\nXMB_DB_DSN=postgres://xmbuser:TopSecretPass42@127.0.0.1:5432/xmb?sslmode=disable\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		mockPgDump := `#!/bin/bash
+printf '%s\n' "$*" > "$TEST_PG_ARGS"
+printf '%s' "${PGPASSWORD:-}" > "$TEST_PG_PW"
+if [[ "$TEST_PG_FAIL" == "1" ]]; then
+    echo "pg_dump: connection failed for postgres://xmbuser:TopSecretPass42@127.0.0.1/xmb" >&2
+    exit 1
+fi
+out=""
+for arg in "$@"; do
+    case "$arg" in
+        --file=*) out="${arg#--file=}" ;;
+    esac
+done
+if [[ -n "$out" ]]; then
+    printf 'PGDMP-MOCK-CUSTOM' > "$out"
+else
+    printf 'CREATE TABLE nodes(id int);\n'
+fi
+`
+		mockPgRestore := `#!/bin/bash
+[[ -s "$2" ]] && grep -q 'PGDMP-MOCK-CUSTOM' "$2"
+`
+		if err := os.WriteFile(filepath.Join(binDir, "pg_dump"), []byte(mockPgDump), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "pg_restore"), []byte(mockPgRestore), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		newBin := `#!/bin/bash
+case "$*" in
+  migrate) exit 0 ;;
+  'setting -show true') printf 'hasDefaultCredential: false\nport: 2053\nwebBasePath: /panel/\n' ;;
+  'setting -getCert true') printf 'cert: \n' ;;
+  *) exit 99 ;;
+esac
+`
+		archive, digest := makeUpgradeArchiveWithBinary(t, dir, newBin, "#!/bin/bash\nexit 0\n")
+
+		runPG := func(failFlag string) (string, error) {
+			_ = os.Remove(actions)
+			source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456792"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+setup_fail2ban() { :; }
+chown() { :; }
+systemctl() { echo "systemctl $*" >> "$TEST_ACTIONS"; }
+download_release() {
+    local output url
+    while [[ $# -gt 0 ]]; do
+        case "$1" in -o) output="$2"; shift 2 ;; *) url="$1"; shift ;; esac
+    done
+    if [[ "$url" == *.sha256 ]]; then
+        printf '%s  panel.tar.gz\n' "$TEST_DIGEST" > "$output"
+    else
+        cp "$TEST_ARCHIVE" "$output"
+    fi
+}
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+trap _report_update_exit EXIT
+update_xmb
+`
+			return runCleanUpgradeShell(
+				t,
+				source,
+				"PATH="+binDir+":"+os.Getenv("PATH"),
+				"XMB_UPDATE_TAG=v2.1.0",
+				"XMB_CLI_PATH="+filepath.Join(dir, "cli-xmb"),
+				"XMB_ENV_FILE="+envFile,
+				"XMB_DB_FOLDER="+filepath.Join(dir, "etc"),
+				"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+				"XMB_UPDATE_BACKUP_DIR="+backupRoot,
+				"XMB_UPDATE_MIN_STAGE_KB=1",
+				"XMB_UPDATE_MIN_INSTALL_KB=1",
+				"XMB_UPDATE_MIN_BACKUP_KB=1",
+				"TEST_PANEL="+panel,
+				"TEST_SYSTEMD="+systemdDir,
+				"TEST_STATUS="+statusFile,
+				"TEST_ACTIONS="+actions,
+				"TEST_ARCHIVE="+archive,
+				"TEST_DIGEST="+digest,
+				"TEST_PG_ARGS="+argsLog,
+				"TEST_PG_PW="+pwLog,
+				"TEST_PG_FAIL="+failFlag,
+			)
+		}
+
+		out, err := runPG("1")
+		if err == nil {
+			t.Fatalf("expected pg_dump failure to abort upgrade, got success: %s", out)
+		}
+		if strings.Contains(out, "TopSecretPass42") {
+			t.Fatalf("pg_dump failure output leaked password: %s", out)
+		}
+		argsRaw, _ := os.ReadFile(argsLog)
+		if strings.Contains(string(argsRaw), "TopSecretPass42") {
+			t.Fatalf("pg_dump argv leaked password: %s", argsRaw)
+		}
+		pwRaw, _ := os.ReadFile(pwLog)
+		if string(pwRaw) != "TopSecretPass42" {
+			t.Fatalf("PGPASSWORD = %q, want TopSecretPass42", pwRaw)
+		}
+		actRaw, _ := os.ReadFile(actions)
+		if !strings.Contains(string(actRaw), "systemctl stop xmb\nsystemctl start xmb") {
+			t.Fatalf("expected untouched service restarted after pg_dump failure, actions=%s", actRaw)
+		}
+		statusRaw, _ := os.ReadFile(statusFile)
+		if strings.Contains(string(statusRaw), "TopSecretPass42") {
+			t.Fatalf("status JSON leaked password: %s", statusRaw)
+		}
+
+		out, err = runPG("0")
+		if err != nil {
+			t.Fatalf("expected pg_dump success upgrade to pass: %s (%v)", out, err)
+		}
+		statusRaw, _ = os.ReadFile(statusFile)
+		var st struct {
+			State      string `json:"state"`
+			BackupPath string `json:"backupPath"`
+		}
+		if err := json.Unmarshal(statusRaw, &st); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		if st.State != "success" {
+			t.Fatalf("status state = %q, want success", st.State)
+		}
+		if _, err := os.Stat(filepath.Join(st.BackupPath, "db", "xmb.pg.dump")); err != nil {
+			t.Fatalf("expected pg dump artifact missing: %v", err)
+		}
+	})
+}
+
+func TestUpdateHealthcheckAndRollbackPolicy(t *testing.T) {
+	t.Run("compatible start/healthcheck failure safely restores old program without touching DB", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		etcDir := filepath.Join(dir, "etc")
+		systemdDir := filepath.Join(dir, "systemd")
+		backupRoot := filepath.Join(dir, "backups")
+		cliPath := filepath.Join(dir, "cli-xmb")
+		statusFile := filepath.Join(dir, "update-status.json")
+		markerFile := filepath.Join(panel, "version-marker")
+		for _, d := range []string{filepath.Join(panel, "bin"), etcDir, systemdDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\necho OLD_PANEL\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(markerFile, []byte("OLD_MARKER"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cliPath, []byte("OLD_CLI"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(systemdDir, "xmb.service"), []byte("OLD_UNIT"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("DB_ORIGINAL_DATA"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		newBin := `#!/bin/bash
+case "$*" in
+  migrate) exit 0 ;;
+  'setting -show true') printf 'hasDefaultCredential: false\nport: 2053\nwebBasePath: /panel/\n' ;;
+  'setting -getCert true') printf 'cert: \n' ;;
+  *) exit 99 ;;
+esac
+`
+		archive, digest := makeUpgradeArchiveWithBinary(t, dir, newBin, "NEW_CLI")
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456793"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+setup_fail2ban() { :; }
+chown() { :; }
+command() {
+    if [[ "$1" == "-v" && "$2" == "sqlite3" ]]; then return 1; fi
+    builtin command "$@"
+}
+systemctl() {
+    if [[ "$1" == "is-active" ]]; then
+        if grep -q 'OLD_PANEL' "$TEST_PANEL/xmb" 2>/dev/null; then
+            return 0
+        fi
+        return 3
+    fi
+    return 0
+}
+download_release() {
+    local output url
+    while [[ $# -gt 0 ]]; do
+        case "$1" in -o) output="$2"; shift 2 ;; *) url="$1"; shift ;; esac
+    done
+    if [[ "$url" == *.sha256 ]]; then
+        printf '%s  panel.tar.gz\n' "$TEST_DIGEST" > "$output"
+    else
+        cp "$TEST_ARCHIVE" "$output"
+    fi
+}
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_TAG=v2.1.0",
+			"XMB_CLI_PATH="+cliPath,
+			"XMB_ENV_FILE="+filepath.Join(dir, "missing-env"),
+			"XMB_DB_FOLDER="+etcDir,
+			"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+			"XMB_UPDATE_BACKUP_DIR="+backupRoot,
+			"XMB_UPDATE_MIN_STAGE_KB=1",
+			"XMB_UPDATE_MIN_INSTALL_KB=1",
+			"XMB_UPDATE_MIN_BACKUP_KB=1",
+			"XMB_HEALTHCHECK_TIMEOUT=1",
+			"XMB_HEALTHCHECK_INTERVAL=1",
+			"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+			"TEST_PANEL="+panel,
+			"TEST_SYSTEMD="+systemdDir,
+			"TEST_STATUS="+statusFile,
+			"TEST_ARCHIVE="+archive,
+			"TEST_DIGEST="+digest,
+		)
+		if err == nil {
+			t.Fatalf("expected healthcheck failure to exit non-zero, got success: %s", out)
+		}
+		binBytes, _ := os.ReadFile(filepath.Join(panel, "xmb"))
+		if !strings.Contains(string(binBytes), "OLD_PANEL") {
+			t.Fatalf("expected old panel binary restored, got: %s", binBytes)
+		}
+		cliBytes, _ := os.ReadFile(cliPath)
+		if string(cliBytes) != "OLD_CLI" {
+			t.Fatalf("expected old CLI restored, got: %q", cliBytes)
+		}
+		unitBytes, _ := os.ReadFile(filepath.Join(systemdDir, "xmb.service"))
+		if string(unitBytes) != "OLD_UNIT" {
+			t.Fatalf("expected old unit restored, got: %q", unitBytes)
+		}
+		dbBytes, _ := os.ReadFile(filepath.Join(etcDir, "xmb.db"))
+		if string(dbBytes) != "DB_ORIGINAL_DATA" {
+			t.Fatalf("database unexpectedly modified: %q", dbBytes)
+		}
+		raw, err := os.ReadFile(statusFile)
+		if err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		var st struct {
+			State         string `json:"state"`
+			Phase         string `json:"phase"`
+			RollbackState string `json:"rollbackState"`
+			BackupPath    string `json:"backupPath"`
+			Reason        string `json:"reason"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode status: %v body=%s", err, raw)
+		}
+		if st.State != "failed" || st.Phase != "healthcheck" || st.RollbackState != "restored" || st.BackupPath == "" {
+			t.Fatalf("unexpected rollback status: %+v", st)
+		}
+	})
+
+	t.Run("migration failure never restarts old binary or overwrites DB and exposes backup steps", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		etcDir := filepath.Join(dir, "etc")
+		systemdDir := filepath.Join(dir, "systemd")
+		backupRoot := filepath.Join(dir, "backups")
+		actions := filepath.Join(dir, "actions")
+		statusFile := filepath.Join(dir, "update-status.json")
+		for _, d := range []string{filepath.Join(panel, "bin"), etcDir, systemdDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\necho OLD_PANEL\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("DB_BEFORE_MIGRATE"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		newBin := `#!/bin/bash
+case "$*" in
+  migrate)
+    printf 'DB_PARTIALLY_MIGRATED' > "$XMB_DB_FOLDER/xmb.db"
+    exit 1
+    ;;
+  *) exit 99 ;;
+esac
+`
+		archive, digest := makeUpgradeArchiveWithBinary(t, dir, newBin, "NEW_CLI")
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456794"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+setup_fail2ban() { :; }
+chown() { :; }
+command() {
+    if [[ "$1" == "-v" && "$2" == "sqlite3" ]]; then return 1; fi
+    builtin command "$@"
+}
+systemctl() { echo "systemctl $*" >> "$TEST_ACTIONS"; }
+download_release() {
+    local output url
+    while [[ $# -gt 0 ]]; do
+        case "$1" in -o) output="$2"; shift 2 ;; *) url="$1"; shift ;; esac
+    done
+    if [[ "$url" == *.sha256 ]]; then
+        printf '%s  panel.tar.gz\n' "$TEST_DIGEST" > "$output"
+    else
+        cp "$TEST_ARCHIVE" "$output"
+    fi
+}
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_TAG=v2.1.0",
+			"XMB_CLI_PATH="+filepath.Join(dir, "cli-xmb"),
+			"XMB_ENV_FILE="+filepath.Join(dir, "missing-env"),
+			"XMB_DB_FOLDER="+etcDir,
+			"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+			"XMB_UPDATE_BACKUP_DIR="+backupRoot,
+			"XMB_UPDATE_MIN_STAGE_KB=1",
+			"XMB_UPDATE_MIN_INSTALL_KB=1",
+			"XMB_UPDATE_MIN_BACKUP_KB=1",
+			"TEST_PANEL="+panel,
+			"TEST_SYSTEMD="+systemdDir,
+			"TEST_STATUS="+statusFile,
+			"TEST_ACTIONS="+actions,
+			"TEST_ARCHIVE="+archive,
+			"TEST_DIGEST="+digest,
+		)
+		if err == nil {
+			t.Fatalf("expected migrate failure, got success: %s", out)
+		}
+		actRaw, _ := os.ReadFile(actions)
+		if strings.Contains(string(actRaw), "systemctl start") {
+			t.Fatalf("migration failure must not restart service: %s", actRaw)
+		}
+		dbRaw, _ := os.ReadFile(filepath.Join(etcDir, "xmb.db"))
+		if string(dbRaw) != "DB_PARTIALLY_MIGRATED" {
+			t.Fatalf("migration failure must not auto-overwrite DB, got %q", dbRaw)
+		}
+		raw, err := os.ReadFile(statusFile)
+		if err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		var st struct {
+			State         string `json:"state"`
+			Phase         string `json:"phase"`
+			RollbackState string `json:"rollbackState"`
+			BackupPath    string `json:"backupPath"`
+			RecoveryHint  string `json:"recoveryHint"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode status: %v body=%s", err, raw)
+		}
+		if st.State != "failed" || st.Phase != "migrate" || st.RollbackState != "manual_required" || st.BackupPath == "" || !strings.Contains(st.RecoveryHint, "RESTORE.txt") {
+			t.Fatalf("unexpected migrate failure status: %+v", st)
+		}
+		backupDB, err := os.ReadFile(filepath.Join(st.BackupPath, "db", "xmb.db"))
+		if err != nil || string(backupDB) != "DB_BEFORE_MIGRATE" {
+			t.Fatalf("expected clean pre-migrate DB backup, got %q (%v)", backupDB, err)
+		}
+	})
+}
+
+func TestOldMasterInvokingNewUpdateScriptCompatibility(t *testing.T) {
+	dir := t.TempDir()
+	panel := filepath.Join(dir, "xmb")
+	etcDir := filepath.Join(dir, "etc")
+	systemdDir := filepath.Join(dir, "systemd")
+	statusFile := filepath.Join(etcDir, "update-status.json")
+	for _, d := range []string{filepath.Join(panel, "bin"), etcDir, systemdDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("legacy-master-sqlite-db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	newBin := `#!/bin/bash
+case "$*" in
+  migrate) exit 0 ;;
+  'setting -show true') printf 'hasDefaultCredential: false\nport: 2053\nwebBasePath: /panel/\n' ;;
+  'setting -getCert true') printf 'cert: \n' ;;
+  *) exit 99 ;;
+esac
+`
+	archive, digest := makeUpgradeArchiveWithBinary(t, dir, newBin, "#!/bin/bash\nexit 0\n")
+	source := updateHarnessFunctions(t) + `
+xmb_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
+xmb_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
+xmb_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="$(resolve_xmb_env UPDATE_RUN_ID 0)"
+xmb_update_status_file="$(resolve_xmb_env UPDATE_STATUS_FILE /etc/xmb/update-status.json)"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+setup_fail2ban() { :; }
+chown() { :; }
+systemctl() { :; }
+download_release() {
+    local output url
+    while [[ $# -gt 0 ]]; do
+        case "$1" in -o) output="$2"; shift 2 ;; *) url="$1"; shift ;; esac
+    done
+    if [[ "$url" == *.sha256 ]]; then
+        printf '%s  panel.tar.gz\n' "$TEST_DIGEST" > "$output"
+    else
+        cp "$TEST_ARCHIVE" "$output"
+    fi
+}
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+trap _report_update_exit EXIT
+update_xmb
+`
+	out, err := runCleanUpgradeShell(
+		t,
+		source,
+		"XUI_MAIN_FOLDER="+panel,
+		"XUI_SERVICE="+systemdDir,
+		"XUI_UPDATE_TAG=v2.1.0",
+		"XUI_REPO=whjacksonli/xmb",
+		"XUI_UPDATE_RUN_ID=1735689600123456789",
+		"XUI_UPDATE_STATUS_FILE="+statusFile,
+		"XUI_UPDATE_PROXY=",
+		"XUI_DB_FOLDER="+etcDir,
+		"XMB_CLI_PATH="+filepath.Join(dir, "cli-xmb"),
+		"XMB_ENV_FILE="+filepath.Join(dir, "missing-env"),
+		"XMB_UPDATE_MIN_STAGE_KB=1",
+		"XMB_UPDATE_MIN_INSTALL_KB=1",
+		"XMB_UPDATE_MIN_BACKUP_KB=1",
+		"TEST_ARCHIVE="+archive,
+		"TEST_DIGEST="+digest,
+	)
+	if err != nil {
+		t.Fatalf("legacy master invocation failed: %s (%v)", out, err)
+	}
+	raw, err := os.ReadFile(statusFile)
+	if err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	var legacyStatus struct {
+		RunID      string `json:"runId"`
+		State      string `json:"state"`
+		ExitCode   int    `json:"exitCode"`
+		FinishedAt int64  `json:"finishedAt"`
+	}
+	if err := json.Unmarshal(raw, &legacyStatus); err != nil {
+		t.Fatalf("legacy struct decode failed: %v body=%s", err, raw)
+	}
+	if legacyStatus.RunID != "1735689600123456789" || legacyStatus.State != "success" || legacyStatus.ExitCode != 0 || legacyStatus.FinishedAt <= 0 {
+		t.Fatalf("unexpected legacy status: %+v", legacyStatus)
+	}
+}
+
+func TestUpdateSafetyHardeningRegressions(t *testing.T) {
+	t.Run("missing sqlite db aborts before stop and never reports success", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		etcDir := filepath.Join(dir, "etc")
+		actions := filepath.Join(dir, "actions")
+		statusFile := filepath.Join(dir, "update-status.json")
+		for _, d := range []string{filepath.Join(panel, "bin"), etcDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456801"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+systemctl() { echo "systemctl $*" >> "$TEST_ACTIONS"; }
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_TAG=v2.1.0",
+			"XMB_DB_FOLDER="+etcDir,
+			"XMB_ENV_FILE="+filepath.Join(dir, "missing-env"),
+			"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+			"XMB_UPDATE_BACKUP_DIR="+filepath.Join(dir, "backups"),
+			"XMB_UPDATE_MIN_STAGE_KB=1",
+			"XMB_UPDATE_MIN_INSTALL_KB=1",
+			"XMB_UPDATE_MIN_BACKUP_KB=1",
+			"TEST_PANEL="+panel,
+			"TEST_SYSTEMD="+filepath.Join(dir, "systemd"),
+			"TEST_STATUS="+statusFile,
+			"TEST_ACTIONS="+actions,
+		)
+		if err == nil {
+			t.Fatalf("expected missing sqlite db failure, got success: %s", out)
+		}
+		if act, _ := os.ReadFile(actions); len(act) != 0 {
+			t.Fatalf("missing sqlite db touched service: %s", act)
+		}
+		raw, _ := os.ReadFile(statusFile)
+		if !strings.Contains(string(raw), `"state":"failed"`) || !strings.Contains(string(raw), "SQLite") {
+			t.Fatalf("unexpected status on missing sqlite db: %s", raw)
+		}
+	})
+
+	t.Run("legacy cutover stops x-ui, backs up before migration, and reloads db folder", func(t *testing.T) {
+		dir := t.TempDir()
+		legacyFolder := filepath.Join(dir, "usr", "local", "x-ui")
+		targetFolder := filepath.Join(dir, "usr", "local", "xmb")
+		legacyEtc := filepath.Join(dir, "etc", "x-ui")
+		targetEtc := filepath.Join(dir, "etc", "xmb")
+		systemdDir := filepath.Join(dir, "etc", "systemd", "system")
+		legacyEnv := filepath.Join(dir, "etc", "default", "x-ui")
+		targetEnv := filepath.Join(dir, "etc", "default", "xmb")
+		legacyCli := filepath.Join(dir, "usr", "bin", "x-ui")
+		targetCli := filepath.Join(dir, "usr", "bin", "xmb")
+		backupRoot := filepath.Join(dir, "backups")
+		statusFile := filepath.Join(dir, "update-status.json")
+		migrateSeenDB := filepath.Join(dir, "migrate-seen-db")
+		for _, d := range []string{filepath.Join(legacyFolder, "bin"), legacyEtc, systemdDir, filepath.Dir(legacyEnv), filepath.Dir(legacyCli)} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(legacyFolder, "x-ui"), []byte("#!/bin/bash\necho OLD_XUI\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(legacyEtc, "x-ui.db"), []byte("LEGACY_XUI_DB_DATA"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(legacyEnv, []byte("XUI_DB_FOLDER="+legacyEtc+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(legacyCli, []byte("#!/bin/bash\necho OLD_XUI_CLI\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(systemdDir, "x-ui.service"), []byte("[Unit]\nDescription=Old XUI\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		newBin := `#!/bin/bash
+case "$*" in
+  migrate)
+    printf '%s|%s\n' "${XUI_DB_FOLDER:-}" "${XMB_DB_FOLDER:-}" > "$TEST_SEEN_DB"
+    [[ -f "$TEST_TARGET_ETC/xmb.db" ]] || exit 1
+    exit 0
+    ;;
+  'setting -show true') printf 'hasDefaultCredential: false\nport: 2053\nwebBasePath: /panel/\n' ;;
+  'setting -getCert true') printf 'cert: \n' ;;
+  *) exit 99 ;;
+esac
+`
+		archive, digest := makeUpgradeArchiveWithBinary(t, dir, newBin, "#!/bin/bash\nexit 0\n")
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_LEGACY_FOLDER"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456802"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+setup_fail2ban() { :; }
+chown() { :; }
+systemctl() { :; }
+command() {
+    if [[ "$1" == "-v" && "$2" == "sqlite3" ]]; then return 1; fi
+    builtin command "$@"
+}
+download_release() {
+    local output url
+    while [[ $# -gt 0 ]]; do
+        case "$1" in -o) output="$2"; shift 2 ;; *) url="$1"; shift ;; esac
+    done
+    if [[ "$url" == *.sha256 ]]; then
+        printf '%s  panel.tar.gz\n' "$TEST_DIGEST" > "$output"
+    else
+        cp "$TEST_ARCHIVE" "$output"
+    fi
+}
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_UPDATE_TAG=v2.1.0",
+			"XMB_CLI_PATH="+targetCli,
+			"XMB_ENV_FILE="+targetEnv,
+			"XMB_LEGACY_SRC_FOLDER="+legacyFolder,
+			"XMB_LEGACY_TARGET_FOLDER="+targetFolder,
+			"XMB_LEGACY_SRC_ETC="+legacyEtc,
+			"XMB_LEGACY_TARGET_ETC="+targetEtc,
+			"XMB_LEGACY_SRC_ENV="+legacyEnv,
+			"XMB_LEGACY_TARGET_ENV="+targetEnv,
+			"XMB_LEGACY_SRC_CLI="+legacyCli,
+			"XMB_UPDATE_LOCK_FILE="+filepath.Join(dir, "lock"),
+			"XMB_UPDATE_BACKUP_DIR="+backupRoot,
+			"XMB_UPDATE_MIN_STAGE_KB=1",
+			"XMB_UPDATE_MIN_INSTALL_KB=1",
+			"XMB_UPDATE_MIN_BACKUP_KB=1",
+			"TEST_LEGACY_FOLDER="+legacyFolder,
+			"TEST_TARGET_ETC="+targetEtc,
+			"TEST_SYSTEMD="+systemdDir,
+			"TEST_STATUS="+statusFile,
+			"TEST_SEEN_DB="+migrateSeenDB,
+			"TEST_ARCHIVE="+archive,
+			"TEST_DIGEST="+digest,
+		)
+		if err != nil {
+			t.Fatalf("legacy cutover upgrade failed: %s (%v)", out, err)
+		}
+		raw, err := os.ReadFile(statusFile)
+		if err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		var st struct {
+			State      string `json:"state"`
+			BackupPath string `json:"backupPath"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode status: %v", err)
+		}
+		if st.State != "success" || st.BackupPath == "" {
+			t.Fatalf("unexpected legacy cutover status: %+v", st)
+		}
+		if b, err := os.ReadFile(filepath.Join(st.BackupPath, "db", "x-ui.db")); err != nil || string(b) != "LEGACY_XUI_DB_DATA" {
+			t.Fatalf("legacy db was not backed up before migration: %q (%v)", b, err)
+		}
+		if b, err := os.ReadFile(filepath.Join(st.BackupPath, "app", "x-ui")); err != nil || !strings.Contains(string(b), "OLD_XUI") {
+			t.Fatalf("legacy app was not backed up before migration: %q (%v)", b, err)
+		}
+		seen, _ := os.ReadFile(migrateSeenDB)
+		if !strings.Contains(string(seen), targetEtc) || strings.Contains(string(seen), legacyEtc) {
+			t.Fatalf("stale XUI_DB_FOLDER was not refreshed after migration: %q", seen)
+		}
+	})
+
+	t.Run("restore_previous_program refuses rollback when systemctl stop fails and rejects overlapping paths", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		backupDir := filepath.Join(dir, "backups", "upgrade-1")
+		etcDir := filepath.Join(dir, "etc")
+		for _, d := range []string{panel, filepath.Join(backupDir, "app"), etcDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("CURRENT_NEW"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(backupDir, "app", "xmb"), []byte("OLD_BACKUP"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("SQLITE_DB"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_update_backup_dir="$TEST_BACKUP"
+xmb_stage_dir=""
+xmb_update_phase="healthcheck"
+xmb_update_reason="check failed"
+systemctl() {
+    if [[ "$1" == "stop" ]]; then return 1; fi
+    return 0
+}
+restore_previous_program "$TEST_CLI"
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_DB_FOLDER="+etcDir,
+			"TEST_PANEL="+panel,
+			"TEST_BACKUP="+backupDir,
+			"TEST_SYSTEMD="+filepath.Join(dir, "systemd"),
+			"TEST_CLI="+filepath.Join(dir, "cli"),
+		)
+		if err == nil {
+			t.Fatalf("expected restore_previous_program to fail when systemctl stop fails: %s", out)
+		}
+		cur, _ := os.ReadFile(filepath.Join(panel, "xmb"))
+		if string(cur) != "CURRENT_NEW" {
+			t.Fatalf("install dir was mutated even though systemctl stop failed: %q", cur)
+		}
+
+		overlapSource := updateHarnessFunctions(t) + `
+_validate_path_boundaries "$TEST_PANEL" "$TEST_OVERLAP_BACKUP" "sqlite" "$TEST_OVERLAP_DB" ""
+`
+		if out, err := runCleanUpgradeShell(
+			t,
+			overlapSource,
+			"TEST_PANEL="+panel,
+			"TEST_OVERLAP_BACKUP="+filepath.Join(panel, "backups"),
+			"TEST_OVERLAP_DB="+etcDir,
+		); err == nil {
+			t.Fatalf("expected nested backup path inside app dir to be rejected: %s", out)
+		}
+		if out, err := runCleanUpgradeShell(
+			t,
+			overlapSource,
+			"TEST_PANEL="+panel,
+			"TEST_OVERLAP_BACKUP="+backupDir,
+			"TEST_OVERLAP_DB="+filepath.Join(panel, "db"),
+		); err == nil {
+			t.Fatalf("expected nested db path inside app dir to be rejected: %s", out)
+		}
+	})
+
+	t.Run("schema fingerprint fails on sqlite3 or pg_dump error instead of hashing empty string", func(t *testing.T) {
+		dir := t.TempDir()
+		etcDir := filepath.Join(dir, "etc")
+		binDir := filepath.Join(dir, "bin")
+		for _, d := range []string{etcDir, binDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("db-bytes"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "sqlite3"), []byte("#!/bin/bash\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(binDir, "pg_dump"), []byte("#!/bin/bash\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		source := updateHarnessFunctions(t) + `
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+_capture_db_schema_fingerprint
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"XMB_DB_TYPE=sqlite",
+			"XMB_DB_FOLDER="+etcDir,
+		)
+		if err == nil || strings.TrimSpace(out) != "" {
+			t.Fatalf("failed sqlite3 must return error and empty fingerprint, got err=%v out=%q", err, out)
+		}
+		out, err = runCleanUpgradeShell(
+			t,
+			source,
+			"PATH="+binDir+":"+os.Getenv("PATH"),
+			"XMB_DB_TYPE=postgres",
+			"XMB_DB_DSN=postgres://u:p@127.0.0.1:5432/xmb",
+		)
+		if err == nil || strings.TrimSpace(out) != "" {
+			t.Fatalf("failed pg_dump must return error and empty fingerprint, got err=%v out=%q", err, out)
 		}
 	})
 }

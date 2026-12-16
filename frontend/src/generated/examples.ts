@@ -692,11 +692,26 @@ export const EXAMPLES: Record<string, unknown> = {
     "text": "JP-20 当前处于离线状态",
     "to": "/nodes/2"
   },
+  "PanelUpdateInfo": {
+    "channel": "",
+    "currentCommit": "",
+    "currentVersion": "",
+    "latestCommit": "",
+    "latestVersion": "",
+    "updateAvailable": false
+  },
   "PanelUpdateStatus": {
+    "backupPath": "/var/backups/xmb/upgrade-20261216-120000",
     "exitCode": 0,
     "finishedAt": 1735689612,
+    "phase": "done",
+    "reason": "",
+    "recoveryHint": "",
+    "rollbackState": "not_needed",
     "runId": "1735689600123456789",
-    "state": "success"
+    "state": "success",
+    "targetVersion": "v2.1.0",
+    "updatedAt": 1735689612
   },
   "RealityScanResult": {
     "alpn": "h2",

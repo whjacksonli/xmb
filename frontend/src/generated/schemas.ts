@@ -2609,9 +2609,43 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "PanelUpdateInfo": {
+    "description": "PanelUpdateInfo contains the current and latest available panel versions.\nOn the dev channel the version fields carry a \"dev+\u003csha\u003e\" label and the commit\nfields hold the short SHAs that drive the update-available decision.",
+    "properties": {
+      "channel": {
+        "type": "string"
+      },
+      "currentCommit": {
+        "type": "string"
+      },
+      "currentVersion": {
+        "type": "string"
+      },
+      "latestCommit": {
+        "type": "string"
+      },
+      "latestVersion": {
+        "type": "string"
+      },
+      "updateAvailable": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "channel",
+      "currentVersion",
+      "latestVersion",
+      "updateAvailable"
+    ],
+    "type": "object"
+  },
   "PanelUpdateStatus": {
     "description": "PanelUpdateStatus reports the outcome of the most recently launched panel\nself-update. RunID lets the caller confirm this status belongs to the\nupdate it started rather than a stale result left over from an earlier\nrun; State is one of \"pending\", \"success\", or \"failed\". RunID is a decimal\nstring, not a JSON number: it's a formatted UnixNano timestamp, and\nJavaScript's number type can't represent that precisely (it exceeds\nNumber.MAX_SAFE_INTEGER), which would let two different runs round to the\nsame value on the wire and defeat the whole point of this field.",
     "properties": {
+      "backupPath": {
+        "example": "/var/backups/xmb/upgrade-20261216-120000",
+        "type": "string"
+      },
       "exitCode": {
         "example": 0,
         "type": "integer"
@@ -2621,6 +2655,20 @@ export const SCHEMAS: Record<string, unknown> = {
         "format": "int64",
         "type": "integer"
       },
+      "phase": {
+        "example": "done",
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "recoveryHint": {
+        "type": "string"
+      },
+      "rollbackState": {
+        "example": "not_needed",
+        "type": "string"
+      },
       "runId": {
         "example": "1735689600123456789",
         "type": "string"
@@ -2628,6 +2676,15 @@ export const SCHEMAS: Record<string, unknown> = {
       "state": {
         "example": "success",
         "type": "string"
+      },
+      "targetVersion": {
+        "example": "v2.1.0",
+        "type": "string"
+      },
+      "updatedAt": {
+        "example": 1735689612,
+        "format": "int64",
+        "type": "integer"
       }
     },
     "required": [

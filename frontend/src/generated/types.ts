@@ -643,11 +643,27 @@ export interface PanelAlert {
   to: string;
 }
 
+export interface PanelUpdateInfo {
+  channel: string;
+  currentCommit?: string;
+  currentVersion: string;
+  latestCommit?: string;
+  latestVersion: string;
+  updateAvailable: boolean;
+}
+
 export interface PanelUpdateStatus {
+  backupPath?: string;
   exitCode: number;
   finishedAt: number;
+  phase?: string;
+  reason?: string;
+  recoveryHint?: string;
+  rollbackState?: string;
   runId: string;
   state: string;
+  targetVersion?: string;
+  updatedAt?: number;
 }
 
 export interface RealityScanResult {

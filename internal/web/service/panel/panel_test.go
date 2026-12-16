@@ -499,3 +499,32 @@ func TestGetUpdateStatus(t *testing.T) {
 		t.Fatalf("unrecognized state normalizes to pending: State = %q, want %q", got.State, updateStatePending)
 	}
 }
+
+func TestGetUpdateStatusExtendedFieldsAndPendingWrite(t *testing.T) {
+	unsetPanelTestEnv(t, "XMB_DB_FOLDER", "XUI_DB_FOLDER")
+	t.Setenv("XMB_DB_FOLDER", t.TempDir())
+	path := config.GetUpdateStatusFilePath()
+	svc := &PanelService{}
+
+	const runID int64 = 1735689600123456789
+	writePendingUpdateStatus(path, runID, "v2.1.0")
+	pending := svc.GetUpdateStatus()
+	if pending.RunID != "1735689600123456789" {
+		t.Fatalf("pending RunID = %q, want %q", pending.RunID, "1735689600123456789")
+	}
+	if pending.State != updateStatePending || pending.Phase != "starting" || pending.TargetVersion != "v2.1.0" {
+		t.Fatalf("unexpected pending status: %+v", pending)
+	}
+
+	richBody := `{"runId":"1735689600123456789","state":"failed","exitCode":2,"finishedAt":1735689650,"phase":"migrate","reason":"数据库迁移失败","rollbackState":"manual_required","backupPath":"/var/backups/xmb/upgrade-1","recoveryHint":"请查看 RESTORE.txt","targetVersion":"v2.1.0","updatedAt":1735689650}`
+	if err := os.WriteFile(path, []byte(richBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := svc.GetUpdateStatus()
+	if got.State != updateStateFailed || got.ExitCode != 2 || got.Phase != "migrate" ||
+		got.Reason != "数据库迁移失败" || got.RollbackState != "manual_required" ||
+		got.BackupPath != "/var/backups/xmb/upgrade-1" || got.RecoveryHint != "请查看 RESTORE.txt" ||
+		got.TargetVersion != "v2.1.0" || got.UpdatedAt != 1735689650 {
+		t.Fatalf("extended status mismatch: %+v", got)
+	}
+}

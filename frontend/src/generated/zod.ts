@@ -699,11 +699,28 @@ export const PanelAlertSchema = z.object({
 });
 export type PanelAlert = z.infer<typeof PanelAlertSchema>;
 
+export const PanelUpdateInfoSchema = z.object({
+  channel: z.string(),
+  currentCommit: z.string().optional(),
+  currentVersion: z.string(),
+  latestCommit: z.string().optional(),
+  latestVersion: z.string(),
+  updateAvailable: z.boolean(),
+});
+export type PanelUpdateInfo = z.infer<typeof PanelUpdateInfoSchema>;
+
 export const PanelUpdateStatusSchema = z.object({
+  backupPath: z.string().optional(),
   exitCode: z.number().int(),
   finishedAt: z.number().int(),
+  phase: z.string().optional(),
+  reason: z.string().optional(),
+  recoveryHint: z.string().optional(),
+  rollbackState: z.string().optional(),
   runId: z.string(),
   state: z.string(),
+  targetVersion: z.string().optional(),
+  updatedAt: z.number().int().optional(),
 });
 export type PanelUpdateStatus = z.infer<typeof PanelUpdateStatusSchema>;
 
