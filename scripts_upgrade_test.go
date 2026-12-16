@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -1206,7 +1207,12 @@ xmb_update_lock_mode=""
 xmb_update_lock_path=""
 setup_fail2ban() { :; }
 chown() { :; }
-systemctl() { :; }
+systemctl() {
+    if [[ "$1" == "show" ]]; then
+        printf 'ActiveState=active\nSubState=running\nMainPID=12345\n'
+    fi
+    return 0
+}
 command() {
     if [[ "$1" == "-v" && "$2" == "sqlite3" ]]; then return 1; fi
     builtin command "$@"
@@ -1238,6 +1244,10 @@ update_xmb
 				"XMB_UPDATE_MIN_STAGE_KB=1",
 				"XMB_UPDATE_MIN_INSTALL_KB=1",
 				"XMB_UPDATE_MIN_BACKUP_KB=1",
+				"XMB_HEALTHCHECK_TIMEOUT=3",
+				"XMB_HEALTHCHECK_INTERVAL=1",
+				"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+				"XMB_HEALTHCHECK_PROBE_CMD=true",
 				"TEST_PANEL="+panel,
 				"TEST_SYSTEMD="+systemdDir,
 				"TEST_STATUS="+statusFile,
@@ -1367,7 +1377,13 @@ xmb_update_lock_mode=""
 xmb_update_lock_path=""
 setup_fail2ban() { :; }
 chown() { :; }
-systemctl() { echo "systemctl $*" >> "$TEST_ACTIONS"; }
+systemctl() {
+    echo "systemctl $*" >> "$TEST_ACTIONS"
+    if [[ "$1" == "show" ]]; then
+        printf 'ActiveState=active\nSubState=running\nMainPID=12346\n'
+    fi
+    return 0
+}
 download_release() {
     local output url
     while [[ $# -gt 0 ]]; do
@@ -1396,6 +1412,10 @@ update_xmb
 					"XMB_UPDATE_MIN_STAGE_KB=1",
 					"XMB_UPDATE_MIN_INSTALL_KB=1",
 					"XMB_UPDATE_MIN_BACKUP_KB=1",
+					"XMB_HEALTHCHECK_TIMEOUT=3",
+					"XMB_HEALTHCHECK_INTERVAL=1",
+					"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+					"XMB_HEALTHCHECK_PROBE_CMD=true",
 					"TEST_PANEL="+panel,
 					"TEST_SYSTEMD="+systemdDir,
 					"TEST_STATUS="+statusFile,
@@ -1524,6 +1544,13 @@ systemctl() {
         fi
         return 3
     fi
+    if [[ "$1" == "show" ]]; then
+        if grep -q 'OLD_PANEL' "$TEST_PANEL/xmb" 2>/dev/null; then
+            printf 'ActiveState=active\nSubState=running\nMainPID=23456\n'
+            return 0
+        fi
+        return 1
+    fi
     return 0
 }
 download_release() {
@@ -1555,6 +1582,7 @@ update_xmb
 				"XMB_HEALTHCHECK_TIMEOUT=1",
 				"XMB_HEALTHCHECK_INTERVAL=1",
 				"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+				"XMB_HEALTHCHECK_PROBE_CMD=true",
 				"TEST_PANEL="+panel,
 				"TEST_SYSTEMD="+systemdDir,
 				"TEST_STATUS="+statusFile,
@@ -1769,7 +1797,12 @@ xmb_update_lock_mode=""
 xmb_update_lock_path=""
 setup_fail2ban() { :; }
 chown() { :; }
-systemctl() { :; }
+systemctl() {
+    if [[ "$1" == "show" ]]; then
+        printf 'ActiveState=active\nSubState=running\nMainPID=34567\n'
+    fi
+    return 0
+}
 download_release() {
     local output url
     while [[ $# -gt 0 ]]; do
@@ -1812,6 +1845,10 @@ update_xmb
 		"XMB_UPDATE_MIN_STAGE_KB=1",
 		"XMB_UPDATE_MIN_INSTALL_KB=1",
 		"XMB_UPDATE_MIN_BACKUP_KB=1",
+		"XMB_HEALTHCHECK_TIMEOUT=3",
+		"XMB_HEALTHCHECK_INTERVAL=1",
+		"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+		"XMB_HEALTHCHECK_PROBE_CMD=true",
 		"TEST_ARCHIVE="+archive,
 		"TEST_DIGEST="+digest,
 	)
@@ -1965,7 +2002,12 @@ xmb_update_lock_mode=""
 xmb_update_lock_path=""
 setup_fail2ban() { :; }
 chown() { :; }
-systemctl() { :; }
+systemctl() {
+    if [[ "$1" == "show" ]]; then
+        printf 'ActiveState=active\nSubState=running\nMainPID=45678\n'
+    fi
+    return 0
+}
 command() {
     if [[ "$1" == "-v" && "$2" == "sqlite3" ]]; then return 1; fi
     builtin command "$@"
@@ -2003,6 +2045,10 @@ update_xmb
 				"XMB_UPDATE_MIN_STAGE_KB=1",
 				"XMB_UPDATE_MIN_INSTALL_KB=1",
 				"XMB_UPDATE_MIN_BACKUP_KB=1",
+				"XMB_HEALTHCHECK_TIMEOUT=3",
+				"XMB_HEALTHCHECK_INTERVAL=1",
+				"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+				"XMB_HEALTHCHECK_PROBE_CMD=true",
 				"TEST_LEGACY_FOLDER="+legacyFolder,
 				"TEST_TARGET_ETC="+targetEtc,
 				"TEST_SYSTEMD="+systemdDir,
@@ -2277,7 +2323,12 @@ xmb_update_lock_mode=""
 xmb_update_lock_path=""
 setup_fail2ban() { :; }
 chown() { :; }
-systemctl() { :; }
+systemctl() {
+    if [[ "$1" == "show" ]]; then
+        printf 'ActiveState=active\nSubState=running\nMainPID=56789\n'
+    fi
+    return 0
+}
 download_release() {
     local output url
     while [[ $# -gt 0 ]]; do
@@ -2303,6 +2354,10 @@ update_xmb
 				"XMB_UPDATE_MIN_STAGE_KB=1",
 				"XMB_UPDATE_MIN_INSTALL_KB=1",
 				"XMB_UPDATE_MIN_BACKUP_KB=1",
+				"XMB_HEALTHCHECK_TIMEOUT=3",
+				"XMB_HEALTHCHECK_INTERVAL=1",
+				"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+				"XMB_HEALTHCHECK_PROBE_CMD=true",
 				"TEST_PANEL="+panel,
 				"TEST_SYSTEMD="+systemdDir,
 				"TEST_STATUS="+statusFile,
@@ -2315,6 +2370,338 @@ update_xmb
 		}
 		if got, err := os.ReadFile(filepath.Join(legacyEtc, "x-ui.db")); err != nil || string(got) != "UNTOUCHED_LEGACY_DB" {
 			t.Fatalf("normal upgrade modified or deleted legacy db: %q (%v)", got, err)
+		}
+	})
+}
+
+func TestVerifyPanelHealthStrictSystemctlShow(t *testing.T) {
+	healthHarness := func(t *testing.T) string {
+		t.Helper()
+		return upgradeScriptFunction(t, "update.sh", "resolve_xmb_env") + "\n" +
+			upgradeScriptFunction(t, "update.sh", "_probe_panel_port") + "\n" +
+			upgradeScriptFunction(t, "update.sh", "verify_panel_health") + "\n"
+	}
+
+	t.Run("empty systemctl show output retries bounded and fails", func(t *testing.T) {
+		dir := t.TempDir()
+		showCalls := filepath.Join(dir, "show-calls")
+		probeCalls := filepath.Join(dir, "probe-calls")
+		source := healthHarness(t) + `
+xmb_panel_port="2053"
+systemctl() {
+    if [[ "$1" == "is-active" ]]; then
+        return 0
+    fi
+    if [[ "$1" == "show" ]]; then
+        echo show >> "$TEST_SHOW_CALLS"
+        return 0
+    fi
+    return 0
+}
+verify_panel_health
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_HEALTHCHECK_TIMEOUT=2",
+			"XMB_HEALTHCHECK_INTERVAL=1",
+			"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+			"XMB_HEALTHCHECK_PROBE_CMD=echo probe >> "+upgradeShellQuote(probeCalls),
+			"TEST_SHOW_CALLS="+showCalls,
+		)
+		if err == nil {
+			t.Fatalf("expected empty systemctl show output to fail healthcheck, got success: %s", out)
+		}
+		rawCalls, readErr := os.ReadFile(showCalls)
+		if readErr != nil {
+			t.Fatalf("expected systemctl show to be invoked: %v", readErr)
+		}
+		calls := len(strings.Split(strings.TrimSpace(string(rawCalls)), "\n"))
+		if calls < 2 || calls > 4 {
+			t.Fatalf("expected bounded retries (2..4), got %d calls", calls)
+		}
+		if _, statErr := os.Stat(probeCalls); !os.IsNotExist(statErr) {
+			t.Fatalf("empty systemctl show must not pass into port probe, stat err=%v", statErr)
+		}
+	})
+
+	t.Run("systemctl show command failure fails even when stdout looks healthy", func(t *testing.T) {
+		dir := t.TempDir()
+		showCalls := filepath.Join(dir, "show-calls")
+		probeCalls := filepath.Join(dir, "probe-calls")
+		source := healthHarness(t) + `
+xmb_panel_port="2053"
+systemctl() {
+    if [[ "$1" == "is-active" ]]; then
+        return 0
+    fi
+    if [[ "$1" == "show" ]]; then
+        echo show >> "$TEST_SHOW_CALLS"
+        printf 'ActiveState=active\nSubState=running\nMainPID=4242\n'
+        return 1
+    fi
+    return 0
+}
+verify_panel_health
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_HEALTHCHECK_TIMEOUT=2",
+			"XMB_HEALTHCHECK_INTERVAL=1",
+			"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+			"XMB_HEALTHCHECK_PROBE_CMD=echo probe >> "+upgradeShellQuote(probeCalls),
+			"TEST_SHOW_CALLS="+showCalls,
+		)
+		if err == nil {
+			t.Fatalf("expected failing systemctl show command to fail healthcheck, got success: %s", out)
+		}
+		rawCalls, readErr := os.ReadFile(showCalls)
+		if readErr != nil {
+			t.Fatalf("expected systemctl show to be invoked: %v", readErr)
+		}
+		calls := len(strings.Split(strings.TrimSpace(string(rawCalls)), "\n"))
+		if calls < 2 || calls > 4 {
+			t.Fatalf("expected bounded retries (2..4), got %d calls", calls)
+		}
+		if _, statErr := os.Stat(probeCalls); !os.IsNotExist(statErr) {
+			t.Fatalf("failing systemctl show must not pass into port probe, stat err=%v", statErr)
+		}
+	})
+
+	t.Run("invalid state or non-positive MainPID fails", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			output string
+		}{
+			{name: "inactive state", output: "ActiveState=activating\nSubState=start-pre\nMainPID=4242\n"},
+			{name: "non-running substate", output: "ActiveState=active\nSubState=exited\nMainPID=4242\n"},
+			{name: "zero MainPID", output: "ActiveState=active\nSubState=running\nMainPID=0\n"},
+			{name: "leading zero MainPID", output: "ActiveState=active\nSubState=running\nMainPID=08\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				source := healthHarness(t) + `
+xmb_panel_port="2053"
+systemctl() {
+    if [[ "$1" == "is-active" ]]; then
+        return 0
+    fi
+    if [[ "$1" == "show" ]]; then
+        printf '%s' "$TEST_SHOW_OUT"
+        return 0
+    fi
+    return 0
+}
+verify_panel_health
+`
+				out, err := runCleanUpgradeShell(
+					t,
+					source,
+					"XMB_HEALTHCHECK_TIMEOUT=1",
+					"XMB_HEALTHCHECK_INTERVAL=1",
+					"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+					"XMB_HEALTHCHECK_PROBE_CMD=true",
+					"TEST_SHOW_OUT="+tc.output,
+				)
+				if err == nil {
+					t.Fatalf("expected %s to fail healthcheck, got success: %s", tc.name, out)
+				}
+			})
+		}
+	})
+
+	t.Run("transient empty output, show failure, and port failure reset consecutive count before consecutive successes pass", func(t *testing.T) {
+		dir := t.TempDir()
+		stepFile := filepath.Join(dir, "step")
+		probeFile := filepath.Join(dir, "probe")
+		probeCmd := `c=0; [[ -f ` + upgradeShellQuote(probeFile) + ` ]] && c=$(cat ` + upgradeShellQuote(probeFile) + `); c=$((c + 1)); printf '%s' "$c" > ` + upgradeShellQuote(probeFile) + `; [[ "$XMB_HEALTHCHECK_PORT" == "2053" && "$c" -ne 4 ]]`
+		source := healthHarness(t) + `
+xmb_panel_port="2053"
+systemctl() {
+    if [[ "$1" == "is-active" ]]; then
+        return 0
+    fi
+    if [[ "$1" == "show" ]]; then
+        local step=0
+        [[ -f "$TEST_STEP_FILE" ]] && step="$(cat "$TEST_STEP_FILE")"
+        step=$((step + 1))
+        printf '%s' "$step" > "$TEST_STEP_FILE"
+        case "$step" in
+            2)
+                return 0
+                ;;
+            4)
+                printf 'ActiveState=active\nSubState=running\nMainPID=4242\n'
+                return 1
+                ;;
+            *)
+                printf 'ActiveState=active\nSubState=running\nMainPID=4242\n'
+                return 0
+                ;;
+        esac
+    fi
+    return 0
+}
+verify_panel_health
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			"XMB_HEALTHCHECK_TIMEOUT=20",
+			"XMB_HEALTHCHECK_INTERVAL=1",
+			"XMB_HEALTHCHECK_STABLE_CHECKS=2",
+			"XMB_HEALTHCHECK_PROBE_CMD="+probeCmd,
+			"TEST_STEP_FILE="+stepFile,
+		)
+		if err != nil {
+			t.Fatalf("expected consecutive successes after transient failures to pass: %s (%v)", out, err)
+		}
+		stepRaw, err := os.ReadFile(stepFile)
+		if err != nil {
+			t.Fatalf("read step count: %v", err)
+		}
+		steps, err := strconv.Atoi(strings.TrimSpace(string(stepRaw)))
+		if err != nil || steps != 8 {
+			t.Fatalf("expected exactly 8 show evaluations before 2 consecutive passes, got %q (%v)", stepRaw, err)
+		}
+		probeRaw, err := os.ReadFile(probeFile)
+		if err != nil {
+			t.Fatalf("read probe count: %v", err)
+		}
+		probes, err := strconv.Atoi(strings.TrimSpace(string(probeRaw)))
+		if err != nil || probes != 6 {
+			t.Fatalf("expected 6 port probes (skipping empty and failed show steps), got %q (%v)", probeRaw, err)
+		}
+	})
+
+	t.Run("empty systemctl show on upgraded panel triggers rollback to healthy previous panel", func(t *testing.T) {
+		dir := t.TempDir()
+		panel := filepath.Join(dir, "xmb")
+		etcDir := filepath.Join(dir, "etc")
+		systemdDir := filepath.Join(dir, "systemd")
+		backupRoot := filepath.Join(dir, "backups")
+		cliPath := filepath.Join(dir, "cli-xmb")
+		statusFile := filepath.Join(dir, "update-status.json")
+		for _, d := range []string{filepath.Join(panel, "bin"), etcDir, systemdDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(panel, "xmb"), []byte("#!/bin/bash\necho OLD_PANEL\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cliPath, []byte("OLD_CLI"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(systemdDir, "xmb.service"), []byte("OLD_UNIT"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(etcDir, "xmb.db"), []byte("DB_ORIGINAL_DATA"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		newBin := `#!/bin/bash
+case "$*" in
+  migrate) exit 0 ;;
+  'setting -show true') printf 'hasDefaultCredential: false\nport: 2053\nwebBasePath: /panel/\n' ;;
+  'setting -getCert true') printf 'cert: \n' ;;
+  *) exit 99 ;;
+esac
+`
+		archive, digest := makeUpgradeArchiveWithBinary(t, dir, newBin, "NEW_CLI")
+		source := updateHarnessFunctions(t) + `
+xmb_folder="$TEST_PANEL"
+xmb_service="$TEST_SYSTEMD"
+xmb_repo="whjacksonli/xmb"
+xmb_github="https://example.invalid"
+xmb_stage_dir=""
+xmb_update_run_id="1735689600123456899"
+xmb_update_status_file="$TEST_STATUS"
+xmb_update_phase="init"
+xmb_update_reason=""
+xmb_update_rollback_state=""
+xmb_update_backup_dir=""
+xmb_update_recovery_hint=""
+xmb_update_target_version=""
+xmb_update_lock_acquired=0
+xmb_update_lock_mode=""
+xmb_update_lock_path=""
+setup_fail2ban() { :; }
+chown() { :; }
+command() {
+    if [[ "$1" == "-v" && "$2" == "sqlite3" ]]; then return 1; fi
+    builtin command "$@"
+}
+systemctl() {
+    if [[ "$1" == "is-active" ]]; then
+        return 0
+    fi
+    if [[ "$1" == "show" ]]; then
+        if grep -q 'OLD_PANEL' "$TEST_PANEL/xmb" 2>/dev/null; then
+            printf 'ActiveState=active\nSubState=running\nMainPID=23457\n'
+            return 0
+        fi
+        return 0
+    fi
+    return 0
+}
+download_release() {
+    local output url
+    while [[ $# -gt 0 ]]; do
+        case "$1" in -o) output="$2"; shift 2 ;; *) url="$1"; shift ;; esac
+    done
+    if [[ "$url" == *.sha256 ]]; then
+        printf '%s  panel.tar.gz\n' "$TEST_DIGEST" > "$output"
+    else
+        cp "$TEST_ARCHIVE" "$output"
+    fi
+}
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+trap _report_update_exit EXIT
+update_xmb
+`
+		out, err := runCleanUpgradeShell(
+			t,
+			source,
+			append(isolatedUpgradeEnv(dir),
+				"XMB_UPDATE_TAG=v2.1.0",
+				"XMB_CLI_PATH="+cliPath,
+				"XMB_DB_FOLDER="+etcDir,
+				"XMB_UPDATE_BACKUP_DIR="+backupRoot,
+				"XMB_UPDATE_MIN_STAGE_KB=1",
+				"XMB_UPDATE_MIN_INSTALL_KB=1",
+				"XMB_UPDATE_MIN_BACKUP_KB=1",
+				"XMB_HEALTHCHECK_TIMEOUT=1",
+				"XMB_HEALTHCHECK_INTERVAL=1",
+				"XMB_HEALTHCHECK_STABLE_CHECKS=1",
+				"XMB_HEALTHCHECK_PROBE_CMD=true",
+				"TEST_PANEL="+panel,
+				"TEST_SYSTEMD="+systemdDir,
+				"TEST_STATUS="+statusFile,
+				"TEST_ARCHIVE="+archive,
+				"TEST_DIGEST="+digest,
+			)...,
+		)
+		if err == nil {
+			t.Fatalf("expected empty systemctl show on upgraded panel to trigger failure and rollback: %s", out)
+		}
+		binBytes, _ := os.ReadFile(filepath.Join(panel, "xmb"))
+		if !strings.Contains(string(binBytes), "OLD_PANEL") {
+			t.Fatalf("expected old panel binary restored after empty show healthcheck failure, got: %s", binBytes)
+		}
+		raw, err := os.ReadFile(statusFile)
+		if err != nil {
+			t.Fatalf("read status: %v", err)
+		}
+		var st struct {
+			State         string `json:"state"`
+			Phase         string `json:"phase"`
+			RollbackState string `json:"rollbackState"`
+		}
+		if err := json.Unmarshal(raw, &st); err != nil {
+			t.Fatalf("decode status: %v body=%s", err, raw)
+		}
+		if st.State != "failed" || st.Phase != "healthcheck" || st.RollbackState != "restored" {
+			t.Fatalf("unexpected rollback status: %+v", st)
 		}
 	})
 }

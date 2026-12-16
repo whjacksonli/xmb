@@ -1172,17 +1172,12 @@ verify_panel_health() {
     deadline=$(( now_ts + timeout ))
 
     while true; do
-        if systemctl is-active --quiet xmb; then
-            show_out="$(systemctl show -p ActiveState -p SubState -p MainPID xmb 2> /dev/null || true)"
+        if systemctl is-active --quiet xmb && show_out="$(systemctl show -p ActiveState -p SubState -p MainPID xmb 2> /dev/null)"; then
             active_state="$(printf '%s\n' "$show_out" | awk -F= '/^ActiveState=/{print $2; exit}')"
             sub_state="$(printf '%s\n' "$show_out" | awk -F= '/^SubState=/{print $2; exit}')"
             main_pid="$(printf '%s\n' "$show_out" | awk -F= '/^MainPID=/{print $2; exit}')"
 
-            if [[ -z "$active_state" && -z "$main_pid" ]]; then
-                return 0
-            fi
-
-            if [[ "$active_state" == "active" && ( -z "$sub_state" || "$sub_state" == "running" ) && "$main_pid" =~ ^[0-9]+$ && "$main_pid" -gt 0 ]]; then
+            if [[ "$active_state" == "active" && ( -z "$sub_state" || "$sub_state" == "running" ) && "$main_pid" =~ ^[1-9][0-9]*$ ]]; then
                 if _probe_panel_port "$xmb_panel_port"; then
                     if [[ "$last_pid" == "$main_pid" ]]; then
                         stable_count=$((stable_count + 1))
