@@ -250,8 +250,19 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		return 0, fmt.Errorf("a panel update is already in progress")
 	}
 	launched := false
+	wrotePending := false
+	statusFile := ""
+	updateTag := ""
+	var launchErr error
 	defer func() {
 		if !launched {
+			if wrotePending {
+				reason := "启动主控升级任务失败"
+				if launchErr != nil {
+					reason = launchErr.Error()
+				}
+				writeFailedUpdateStatusIfRunIDMatches(statusFile, runID, "launch", updateTag, reason)
+			}
 			releaseUpdateSlot()
 		}
 	}()
@@ -270,17 +281,16 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		return 0, err
 	}
 
-	statusFile := config.GetUpdateStatusFilePath()
+	statusFile = config.GetUpdateStatusFilePath()
 	proxyURL := (&service.SettingService{}).PanelEgressProxyURL()
 
 	mainFolder, serviceFolder := resolveUpdateFolders()
-	updateTag := ""
 	if useDev {
 		updateTag = devReleaseTag
 	}
 	updateScript := fmt.Sprintf("set -e; trap 'rm -f %s' EXIT; %s %s", shellQuote(scriptPath), shellQuote(bash), shellQuote(scriptPath))
 	envPairs := buildPanelUpdateEnvPairs(mainFolder, serviceFolder, updateTag, effectivePanelRepository(), runID, statusFile, proxyURL)
-	writePendingUpdateStatus(statusFile, runID, updateTag)
+	wrotePending = writePendingUpdateStatus(statusFile, runID, updateTag)
 
 	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
 		unitName := fmt.Sprintf("xmb-web-update-%d", time.Now().Unix())
@@ -297,7 +307,8 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 			if !strings.Contains(output, "System has not been booted with systemd") &&
 				!strings.Contains(output, "Failed to connect to bus") {
 				_ = os.Remove(scriptPath)
-				return 0, fmt.Errorf("failed to start panel update job: %w: %s", err, output)
+				launchErr = fmt.Errorf("failed to start panel update job: %w: %s", err, output)
+				return 0, launchErr
 			}
 			logger.Warning("systemd-run is unavailable, falling back to detached update process:", output)
 		} else {
@@ -312,7 +323,8 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	setDetachedProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(scriptPath)
-		return 0, fmt.Errorf("failed to start panel update job: %w", err)
+		launchErr = fmt.Errorf("failed to start panel update job: %w", err)
+		return 0, launchErr
 	}
 	if err := cmd.Process.Release(); err != nil {
 		logger.Warning("failed to release panel update process:", err)
@@ -600,16 +612,32 @@ func shellQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
-func writePendingUpdateStatus(statusFile string, runID int64, targetVersion string) {
+func writeUpdateStatusFileAtomic(statusFile string, status PanelUpdateStatus) bool {
 	if strings.TrimSpace(statusFile) == "" {
-		return
+		return false
 	}
 	dir := filepath.Dir(statusFile)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return
+		return false
 	}
+	payload, err := json.Marshal(status)
+	if err != nil {
+		return false
+	}
+	tmpPath := fmt.Sprintf("%s.tmp.%d.%d", statusFile, os.Getpid(), time.Now().UnixNano())
+	if err := os.WriteFile(tmpPath, append(payload, '\n'), 0o644); err != nil {
+		return false
+	}
+	if err := os.Rename(tmpPath, statusFile); err != nil {
+		_ = os.Remove(tmpPath)
+		return false
+	}
+	return true
+}
+
+func writePendingUpdateStatus(statusFile string, runID int64, targetVersion string) bool {
 	now := time.Now().Unix()
-	payload, err := json.Marshal(PanelUpdateStatus{
+	return writeUpdateStatusFileAtomic(statusFile, PanelUpdateStatus{
 		RunID:         strconv.FormatInt(runID, 10),
 		State:         updateStatePending,
 		ExitCode:      0,
@@ -618,12 +646,29 @@ func writePendingUpdateStatus(statusFile string, runID int64, targetVersion stri
 		TargetVersion: targetVersion,
 		UpdatedAt:     now,
 	})
-	if err != nil {
-		return
+}
+
+func writeFailedUpdateStatusIfRunIDMatches(statusFile string, runID int64, phase, targetVersion, reason string) bool {
+	if strings.TrimSpace(statusFile) == "" {
+		return false
 	}
-	tmpPath := fmt.Sprintf("%s.tmp.%d", statusFile, os.Getpid())
-	if err := os.WriteFile(tmpPath, append(payload, '\n'), 0o644); err != nil {
-		return
+	wantRunID := strconv.FormatInt(runID, 10)
+	if raw, err := os.ReadFile(statusFile); err == nil {
+		var cur PanelUpdateStatus
+		if json.Unmarshal(raw, &cur) == nil && cur.RunID != "" && cur.RunID != wantRunID {
+			return false
+		}
 	}
-	_ = os.Rename(tmpPath, statusFile)
+	now := time.Now().Unix()
+	return writeUpdateStatusFileAtomic(statusFile, PanelUpdateStatus{
+		RunID:         wantRunID,
+		State:         updateStateFailed,
+		ExitCode:      1,
+		FinishedAt:    now,
+		Phase:         phase,
+		Reason:        strings.TrimSpace(reason),
+		RollbackState: "not_needed",
+		TargetVersion: targetVersion,
+		UpdatedAt:     now,
+	})
 }

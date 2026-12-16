@@ -1285,6 +1285,7 @@ restore_previous_program() {
     rm -rf -- "$failed_hold"
 
     if [[ -f "${backup_dir}/cli/xmb" ]]; then
+        mkdir -p "$(dirname "$cli_path")" 2> /dev/null || true
         local cli_tmp="${cli_path}.restore.$$"
         if cp -a "${backup_dir}/cli/xmb" "$cli_tmp" && chmod 755 "$cli_tmp" && mv -f "$cli_tmp" "$cli_path"; then
             :
@@ -1401,60 +1402,150 @@ migrate_legacy_xui() {
     local legacy_log="${XMB_LEGACY_SRC_LOG:-/var/log/x-ui}"
     local target_log="${XMB_LEGACY_TARGET_LOG:-/var/log/xmb}"
     local legacy_unit="${xmb_service}/x-ui.service"
-    local item base_item
+    local item base_item tmp_file
 
-    if [[ ! -d "$legacy_etc" && ! -d "$legacy_folder" && ! -f "$legacy_unit" && ! -e "$legacy_cli" && ! -f "$legacy_env" ]]; then
+    if [[ ! -d "$legacy_etc" && ! -d "$legacy_folder" && ! -f "$legacy_unit" && ! -e "$legacy_cli" && ! -f "$legacy_env" && ! -d "$legacy_log" ]]; then
         return 0
     fi
 
-    echo "Detected legacy x-ui installation; migrating data and cleaning old x-ui service..."
-    systemctl stop x-ui > /dev/null 2>&1 || true
-    systemctl disable x-ui > /dev/null 2>&1 || true
-    rm -f -- "$legacy_unit" "$legacy_cli"
-
-    if [[ -d "$legacy_etc" ]]; then
-        install -d -m 700 "$target_etc" 2> /dev/null || mkdir -p "$target_etc"
-        cp -an "$legacy_etc/." "$target_etc/" 2> /dev/null || cp -a "$legacy_etc/." "$target_etc/"
-        if [[ -f "$target_etc/x-ui.db" && ! -f "$target_etc/xmb.db" ]]; then
-            mv -f "$target_etc/x-ui.db" "$target_etc/xmb.db"
-            [[ ! -f "$target_etc/x-ui.db-wal" ]] || mv -f "$target_etc/x-ui.db-wal" "$target_etc/xmb.db-wal"
-            [[ ! -f "$target_etc/x-ui.db-shm" ]] || mv -f "$target_etc/x-ui.db-shm" "$target_etc/xmb.db-shm"
-        else
-            rm -f -- "$target_etc/x-ui.db" "$target_etc/x-ui.db-wal" "$target_etc/x-ui.db-shm"
+    if [[ -d "$legacy_etc" && -f "$legacy_etc/x-ui.db" ]]; then
+        if [[ -f "$target_etc/xmb.db" || -f "$target_etc/xmb.db-wal" || -f "$target_etc/xmb.db-shm" ]]; then
+            echo "Detected conflicting legacy and target databases (${legacy_etc}/x-ui.db and ${target_etc}/xmb.db); refusing to overwrite or delete either copy." >&2
+            return 1
         fi
-        rm -rf -- "$legacy_etc"
     fi
 
+    echo "Detected legacy x-ui installation; migrating data and cleaning old x-ui service..."
+    if ! systemctl stop x-ui > /dev/null 2>&1; then
+        echo "Cannot stop legacy x-ui service; refusing to modify or delete legacy files." >&2
+        return 1
+    fi
+
+    if [[ -d "$legacy_etc" ]]; then
+        if ! (install -d -m 700 "$target_etc" 2> /dev/null || mkdir -p "$target_etc"); then
+            echo "Cannot create target config directory: ${target_etc}" >&2
+            return 1
+        fi
+        if [[ -f "$legacy_etc/x-ui.db" ]]; then
+            tmp_file="${target_etc}/xmb.db.migrate.$$"
+            if ! cp -a "$legacy_etc/x-ui.db" "$tmp_file" || [[ ! -s "$tmp_file" ]] || ! cmp -s "$legacy_etc/x-ui.db" "$tmp_file"; then
+                rm -f -- "$tmp_file"
+                echo "Failed to copy and verify legacy database; legacy directory left intact." >&2
+                return 1
+            fi
+            chmod 600 "$tmp_file" 2> /dev/null || true
+            if ! mv -f "$tmp_file" "${target_etc}/xmb.db"; then
+                rm -f -- "$tmp_file"
+                echo "Failed to place migrated database; legacy directory left intact." >&2
+                return 1
+            fi
+            for suffix in -wal -shm; do
+                if [[ -f "${legacy_etc}/x-ui.db${suffix}" ]]; then
+                    tmp_file="${target_etc}/xmb.db${suffix}.migrate.$$"
+                    if ! cp -a "${legacy_etc}/x-ui.db${suffix}" "$tmp_file" || ! cmp -s "${legacy_etc}/x-ui.db${suffix}" "$tmp_file"; then
+                        rm -f -- "$tmp_file"
+                        echo "Failed to copy and verify legacy database ${suffix} file; legacy directory left intact." >&2
+                        return 1
+                    fi
+                    chmod 600 "$tmp_file" 2> /dev/null || true
+                    if ! mv -f "$tmp_file" "${target_etc}/xmb.db${suffix}"; then
+                        rm -f -- "$tmp_file"
+                        echo "Failed to place migrated database ${suffix} file; legacy directory left intact." >&2
+                        return 1
+                    fi
+                fi
+            done
+        fi
+        for item in "$legacy_etc"/*; do
+            [[ -e "$item" ]] || continue
+            base_item="$(basename "$item")"
+            case "$base_item" in
+                x-ui.db | x-ui.db-wal | x-ui.db-shm) ;;
+                *)
+                    if [[ ! -e "${target_etc}/${base_item}" ]]; then
+                        if ! cp -a "$item" "${target_etc}/${base_item}"; then
+                            echo "Failed to copy legacy config item ${base_item}; legacy directory left intact." >&2
+                            return 1
+                        fi
+                    fi
+                    ;;
+            esac
+        done
+    fi
+
+    local env_migrated=0
     if [[ -f "$legacy_env" ]]; then
         if [[ ! -f "$target_env" ]]; then
-            mkdir -p "$(dirname "$target_env")"
-            sed -e 's#/etc/x-ui#/etc/xmb#g' \
+            mkdir -p "$(dirname "$target_env")" || return 1
+            tmp_file="${target_env}.migrate.$$"
+            if ! sed -e "s#${legacy_etc}#${target_etc}#g" \
+                -e "s#${legacy_log}#${target_log}#g" \
+                -e "s#${legacy_folder}#${target_folder}#g" \
+                -e 's#/etc/x-ui#/etc/xmb#g' \
                 -e 's#/var/log/x-ui#/var/log/xmb#g' \
                 -e 's#/usr/local/x-ui#/usr/local/xmb#g' \
-                "$legacy_env" > "$target_env"
-            chmod 600 "$target_env" 2> /dev/null || true
+                "$legacy_env" > "$tmp_file" || [[ ! -s "$tmp_file" ]]; then
+                rm -f -- "$tmp_file"
+                echo "Failed to migrate legacy environment file; legacy files left intact." >&2
+                return 1
+            fi
+            chmod 600 "$tmp_file" 2> /dev/null || true
+            if ! mv -f "$tmp_file" "$target_env"; then
+                rm -f -- "$tmp_file"
+                echo "Failed to place migrated environment file; legacy files left intact." >&2
+                return 1
+            fi
+            env_migrated=1
         fi
-        rm -f -- "$legacy_env"
     fi
 
     if [[ -d "$legacy_folder" ]]; then
-        mkdir -p "$target_folder/bin"
+        mkdir -p "$target_folder/bin" || return 1
         if [[ -d "$legacy_folder/bin" ]]; then
             for item in "$legacy_folder/bin"/*; do
                 [[ -e "$item" ]] || continue
                 base_item="$(basename "$item")"
                 case "$base_item" in
                     config.json) ;;
-                    *) [[ -e "$target_folder/bin/$base_item" ]] || cp -a "$item" "$target_folder/bin/$base_item" ;;
+                    *)
+                        if [[ ! -e "$target_folder/bin/$base_item" ]]; then
+                            if ! cp -a "$item" "$target_folder/bin/$base_item"; then
+                                echo "Failed to copy legacy bin asset ${base_item}; legacy directory left intact." >&2
+                                return 1
+                            fi
+                        fi
+                        ;;
                 esac
             done
         fi
-        rm -rf -- "$legacy_folder"
     fi
 
     if [[ -d "$legacy_log" ]]; then
-        mkdir -p "$target_log"
-        cp -an "$legacy_log/." "$target_log/" 2> /dev/null || true
+        mkdir -p "$target_log" || return 1
+        for item in "$legacy_log"/*; do
+            [[ -e "$item" ]] || continue
+            base_item="$(basename "$item")"
+            if [[ ! -e "${target_log}/${base_item}" ]]; then
+                if ! cp -a "$item" "${target_log}/${base_item}"; then
+                    echo "Failed to copy legacy log ${base_item}; legacy directory left intact." >&2
+                    return 1
+                fi
+            fi
+        done
+    fi
+
+    systemctl disable x-ui > /dev/null 2>&1 || true
+    rm -f -- "$legacy_unit" "$legacy_cli"
+    if [[ -d "$legacy_etc" ]]; then
+        rm -rf -- "$legacy_etc"
+    fi
+    if [[ "$env_migrated" -eq 1 && -f "$legacy_env" ]]; then
+        rm -f -- "$legacy_env"
+    fi
+    if [[ -d "$legacy_folder" ]]; then
+        rm -rf -- "$legacy_folder"
+    fi
+    if [[ -d "$legacy_log" ]]; then
         rm -rf -- "$legacy_log"
     fi
     return 0
@@ -1724,15 +1815,15 @@ update_xmb() {
         fi
     fi
 
-    if [[ "$legacy_cutover" -eq 1 || "$xmb_folder" == "/usr/local/xmb" ]]; then
+    if [[ "$legacy_cutover" -eq 1 ]]; then
         if ! migrate_legacy_xui "$xmb_folder"; then
             xmb_update_phase="migrate"
             xmb_update_rollback_state="manual_required"
-            xmb_update_reason="旧版 x-ui 路径迁移失败，已保留完整升级前备份"
-            xmb_update_recovery_hint="请查看 ${xmb_update_backup_dir}/RESTORE.txt 按步骤恢复"
+            xmb_update_reason="旧版 x-ui 路径迁移失败（可能存在新旧库冲突或复制校验失败），已保留原目录与完整升级前备份"
+            xmb_update_recovery_hint="请查看 ${xmb_update_backup_dir}/RESTORE.txt 核对新旧数据后再手动恢复"
             _fail "Legacy x-ui migration failed."
         fi
-        if [[ "$legacy_cutover" -eq 1 ]] && declare -F _reload_env_after_legacy_migration > /dev/null 2>&1; then
+        if declare -F _reload_env_after_legacy_migration > /dev/null 2>&1; then
             _reload_env_after_legacy_migration
         fi
     fi
@@ -1764,7 +1855,7 @@ update_xmb() {
         rm -f -- "$xmb_folder/bin/xray-bundled.sha256"
     fi
     local cli_temp="${cli_path}.tmp.$$"
-    if ! cp "$candidate/xmb.sh" "$cli_temp" || ! chmod 755 "$cli_temp" ||
+    if ! mkdir -p "$(dirname "$cli_path")" || ! cp "$candidate/xmb.sh" "$cli_temp" || ! chmod 755 "$cli_temp" ||
         ! mv -f "$cli_temp" "$cli_path"; then
         rm -f -- "$cli_temp"
         xmb_update_phase="install"

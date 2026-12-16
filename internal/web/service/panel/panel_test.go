@@ -528,3 +528,34 @@ func TestGetUpdateStatusExtendedFieldsAndPendingWrite(t *testing.T) {
 		t.Fatalf("extended status mismatch: %+v", got)
 	}
 }
+
+func TestWriteFailedUpdateStatusOnlyMatchesOwnRunID(t *testing.T) {
+	unsetPanelTestEnv(t, "XMB_DB_FOLDER", "XUI_DB_FOLDER")
+	t.Setenv("XMB_DB_FOLDER", t.TempDir())
+	path := config.GetUpdateStatusFilePath()
+	svc := &PanelService{}
+
+	const ownRun int64 = 1735689600111222333
+	const otherRun int64 = 1735689600999888777
+
+	if !writePendingUpdateStatus(path, ownRun, "v2.1.0") {
+		t.Fatal("writePendingUpdateStatus returned false")
+	}
+	if writeFailedUpdateStatusIfRunIDMatches(path, otherRun, "launch", "v2.1.0", "other failed") {
+		t.Fatal("failed write for mismatched runId must not overwrite active run status")
+	}
+	cur := svc.GetUpdateStatus()
+	if cur.RunID != "1735689600111222333" || cur.State != updateStatePending {
+		t.Fatalf("active pending run was clobbered: %+v", cur)
+	}
+
+	if !writeFailedUpdateStatusIfRunIDMatches(path, ownRun, "launch", "v2.1.0", "systemd-run failed") {
+		t.Fatal("failed write for matching runId should succeed")
+	}
+	after := svc.GetUpdateStatus()
+	if after.RunID != "1735689600111222333" || after.State != updateStateFailed ||
+		after.Phase != "launch" || after.RollbackState != "not_needed" ||
+		after.Reason != "systemd-run failed" || after.FinishedAt <= 0 {
+		t.Fatalf("unexpected finalized launch failure status: %+v", after)
+	}
+}
