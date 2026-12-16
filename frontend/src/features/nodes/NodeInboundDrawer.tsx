@@ -1,15 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ArrowDown,
-  ArrowUp,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Plus,
-  Radar,
-  Sparkles,
-  Trash2,
-} from 'lucide-react';
+import { ChevronLeft, ChevronRight, Sparkles } from 'lucide-react';
 import { SideDrawer } from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -17,179 +7,43 @@ import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import type { RealityScanResult } from '@/generated/zod';
-import {
-  formValuesToWirePayload,
-  rawInboundToFormValues,
-  type RawInboundRow,
-} from '@/lib/xray/inbound-form-adapter';
-import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
-import { fillStreamDefaults } from '@/lib/xray/stream-defaults';
-import { composeInboundTag } from '@/lib/xray/inbound-tag';
+import type { RawInboundRow } from '@/lib/xray/inbound-form-adapter';
 import { vlessEncryptionAuthKind, type VlessAuthKind } from '@/lib/xray/vless-encryption';
 import type { TlsFingerprint, UtlsFingerprint } from '@/schemas/protocols/security/tls';
 import { HttpUtil, RandomUtil } from '@/utils';
 import { getMessage } from '@/utils/messageBus';
+import { InboundFallbacksSection } from './InboundFallbacksSection';
+import { InboundSecurityStep } from './InboundSecurityStep';
 import { InboundTransportStep } from './InboundTransportStep';
 import {
-  applyHttpUpgradeTransportDraft,
-  applyHysteriaTransportDraft,
-  applyXhttpTransportDraft,
-  coerceRealityFingerprint,
-  coerceTlsFingerprint,
+  buildInboundWirePayload,
+  createNewInboundDraft,
+  deriveChildFallbackDefaults,
+  EMPTY_LIMIT_FALLBACK,
+  matchesVlessAuthBlock,
+  parseEditingInboundDraft,
+  parseJsonRecord,
+  PROTOCOLS,
+  SS_METHODS,
+  STEPS,
+  VLESS_AUTH_LABELS,
+  VLESS_AUTH_OPTIONS,
+  type FallbackDraftRow,
+  type InboundDrawerDraft,
+  type LimitFallbackDraft,
+  type SiblingInboundOption,
+} from './inboundDrawerForm';
+import {
   createDefaultHttpUpgradeDraft,
   createDefaultHysteriaDraft,
   createDefaultXhttpDraft,
-  parseHttpUpgradeTransportDraft,
-  parseHysteriaTransportDraft,
-  parseXhttpTransportDraft,
-  REALITY_FINGERPRINT_OPTIONS,
-  TLS_FINGERPRINT_OPTIONS,
-  validateHysteriaTransportDraft,
-  validateXhttpTransportDraft,
   type HttpUpgradeTransportDraft,
   type HysteriaTransportDraft,
   type XhttpTransportDraft,
 } from './inboundTransportDraft';
 import type { RealityPresetSelection } from './NodeRealityTab';
 
-const PROTOCOLS = [
-  { value: 'vless', label: 'VLESS' },
-  { value: 'vmess', label: 'VMess' },
-  { value: 'trojan', label: 'Trojan' },
-  { value: 'shadowsocks', label: 'Shadowsocks' },
-  { value: 'hysteria', label: 'Hysteria2' },
-] as const;
-
-const SS_METHODS = [
-  '2022-blake3-aes-256-gcm',
-  '2022-blake3-aes-128-gcm',
-  '2022-blake3-chacha20-poly1305',
-  'aes-256-gcm',
-  'chacha20-ietf-poly1305',
-] as const;
-
-const VLESS_AUTH_OPTIONS: ReadonlyArray<{ value: VlessAuthKind; label: string }> = [
-  { value: 'x25519', label: 'X25519 (native)' },
-  { value: 'mlkem768', label: 'ML-KEM-768 (native)' },
-  { value: 'x25519_xorpub', label: 'X25519 (xorpub)' },
-  { value: 'x25519_random', label: 'X25519 (random)' },
-  { value: 'mlkem768_xorpub', label: 'ML-KEM-768 (xorpub)' },
-  { value: 'mlkem768_random', label: 'ML-KEM-768 (random)' },
-];
-
-const VLESS_AUTH_LABELS: Record<VlessAuthKind, string> = {
-  x25519: 'X25519 (native)',
-  mlkem768: 'ML-KEM-768 (native)',
-  x25519_xorpub: 'X25519 (xorpub)',
-  x25519_random: 'X25519 (random)',
-  mlkem768_xorpub: 'ML-KEM-768 (xorpub)',
-  mlkem768_random: 'ML-KEM-768 (random)',
-};
-
-const STEPS = [
-  { index: 0, title: '1. 协议与端口' },
-  { index: 1, title: '2. 传输配置' },
-  { index: 2, title: '3. 安全与 REALITY' },
-  { index: 3, title: '4. 嗅探与高级' },
-] as const;
-
-interface FallbackDraftRow {
-  rowKey: string;
-  childId: number | null;
-  name: string;
-  alpn: string;
-  path: string;
-  dest: string;
-  xver: number;
-}
-
-interface LimitFallbackDraft {
-  afterBytes: string;
-  bytesPerSec: string;
-  burstBytesPerSec: string;
-}
-
-const EMPTY_LIMIT_FALLBACK: LimitFallbackDraft = {
-  afterBytes: '0',
-  bytesPerSec: '0',
-  burstBytesPerSec: '0',
-};
-
-function parseLimitFallbackDraft(raw: unknown): { draft: LimitFallbackDraft; hasNonZero: boolean } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { draft: { ...EMPTY_LIMIT_FALLBACK }, hasNonZero: false };
-  }
-  const rec = raw as Record<string, unknown>;
-  const after = Math.max(0, Math.trunc(Number(rec.afterBytes) || 0));
-  const bps = Math.max(0, Math.trunc(Number(rec.bytesPerSec) || 0));
-  const burst = Math.max(0, Math.trunc(Number(rec.burstBytesPerSec) || 0));
-  return {
-    draft: {
-      afterBytes: String(after),
-      bytesPerSec: String(bps),
-      burstBytesPerSec: String(burst),
-    },
-    hasNonZero: after > 0 || bps > 0 || burst > 0,
-  };
-}
-
-function serializeLimitFallbackDraft(
-  draft: LimitFallbackDraft,
-): { afterBytes: number; bytesPerSec: number; burstBytesPerSec: number } | undefined {
-  const afterBytes = Math.max(0, Math.trunc(Number(draft.afterBytes) || 0));
-  const bytesPerSec = Math.max(0, Math.trunc(Number(draft.bytesPerSec) || 0));
-  const burstBytesPerSec = Math.max(0, Math.trunc(Number(draft.burstBytesPerSec) || 0));
-  if (afterBytes === 0 && bytesPerSec === 0 && burstBytesPerSec === 0) {
-    return undefined;
-  }
-  return { afterBytes, bytesPerSec, burstBytesPerSec };
-}
-
-function matchesVlessAuthBlock(
-  block: { id?: string; label?: string } | undefined | null,
-  authId: VlessAuthKind,
-): boolean {
-  if (block?.id === authId) return true;
-  const label = (block?.label || '').toLowerCase().replace(/[-_\s]/g, '');
-  if (authId === 'mlkem768') {
-    return label.includes('mlkem768') && !label.includes('xorpub') && !label.includes('random');
-  }
-  if (authId === 'x25519') {
-    return label.includes('x25519') && !label.includes('xorpub') && !label.includes('random');
-  }
-  if (authId === 'mlkem768_xorpub') return label.includes('mlkem768') && label.includes('xorpub');
-  if (authId === 'mlkem768_random') return label.includes('mlkem768') && label.includes('random');
-  if (authId === 'x25519_xorpub') return label.includes('x25519') && label.includes('xorpub');
-  if (authId === 'x25519_random') return label.includes('x25519') && label.includes('random');
-  return false;
-}
-
-function parseJsonRecord(raw: unknown): Record<string, unknown> {
-  if (!raw) return {};
-  if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return raw as Record<string, unknown>;
-  }
-  if (typeof raw === 'string') {
-    try {
-      const parsed = JSON.parse(raw) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      return {};
-    }
-  }
-  return {};
-}
-
-export interface SiblingInboundOption {
-  id: number;
-  remark?: string;
-  tag?: string;
-  protocol?: string;
-  port?: number;
-  streamSettings?: unknown;
-}
+export type { SiblingInboundOption };
 
 export interface NodeInboundDrawerProps {
   open: boolean;
@@ -283,6 +137,51 @@ export function NodeInboundDrawer({
   const [saving, setSaving] = useState(false);
   const [genKeyLoading, setGenKeyLoading] = useState(false);
   const initializedSessionRef = useRef<string | null>(null);
+
+  const applyDraft = useCallback((draft: InboundDrawerDraft) => {
+    setStep(draft.step);
+    setRemark(draft.remark);
+    setEnable(draft.enable);
+    setProtocol(draft.protocol);
+    setListen(draft.listen);
+    setPort(draft.port);
+    setNetwork(draft.network);
+    setSecurity(draft.security);
+    setVlessDecryption(draft.vlessDecryption);
+    setVlessEncryption(draft.vlessEncryption);
+    setVlessAuthPick(draft.vlessAuthPick);
+    setWsPath(draft.wsPath);
+    setWsHost(draft.wsHost);
+    setGrpcServiceName(draft.grpcServiceName);
+    setHttpUpgradeDraft(draft.httpUpgradeDraft);
+    setXhttpDraft(draft.xhttpDraft);
+    setHysteriaDraft(draft.hysteriaDraft);
+    setRealityTarget(draft.realityTarget);
+    setRealityServerNames(draft.realityServerNames);
+    setRealityPrivateKey(draft.realityPrivateKey);
+    setRealityPublicKey(draft.realityPublicKey);
+    setRealityShortIds(draft.realityShortIds);
+    setRealityFingerprint(draft.realityFingerprint);
+    setLimitFallbackUpload(draft.limitFallbackUpload);
+    setLimitFallbackDownload(draft.limitFallbackDownload);
+    setLimitFallbackOpen(draft.limitFallbackOpen);
+    setTlsServerName(draft.tlsServerName);
+    setTlsCertFile(draft.tlsCertFile);
+    setTlsKeyFile(draft.tlsKeyFile);
+    setTlsFingerprint(draft.tlsFingerprint);
+    setTlsCertPin(draft.tlsCertPin);
+    setTlsVerifyCertByName(draft.tlsVerifyCertByName);
+    if (draft.ssMethod !== undefined) {
+      setSsMethod(draft.ssMethod);
+    }
+    if (draft.ssPassword !== undefined) {
+      setSsPassword(draft.ssPassword);
+    }
+    setSniffingEnabled(draft.sniffingEnabled);
+    setShareAddrStrategy(draft.shareAddrStrategy);
+    setShareAddr(draft.shareAddr);
+    setForceDirectSub(draft.forceDirectSub);
+  }, []);
 
   const eligibleChildInbounds = useMemo(() => {
     const editingId = editingRow?.id;
@@ -423,111 +322,11 @@ export function NodeInboundDrawer({
     setInlineScanResults([]);
     setInlineScanQuery('');
     if (isEdit && editingRow) {
-      setStep(0);
-      const form = rawInboundToFormValues(editingRow);
-      setRemark(form.remark || '');
-      setEnable(form.enable);
-      setProtocol(form.protocol || 'vless');
-      setListen(form.listen || '');
-      setPort(String(form.port || 443));
-      setShareAddrStrategy(
-        form.shareAddrStrategy === 'listen' || form.shareAddrStrategy === 'custom'
-          ? form.shareAddrStrategy
-          : 'node',
-      );
-      setShareAddr(form.shareAddr || '');
-      setForceDirectSub(Boolean(form.forceDirectSub));
-
-      const stream = (form.streamSettings || {}) as Record<string, unknown>;
-      const net = typeof stream.network === 'string' ? stream.network : 'tcp';
-      const sec = typeof stream.security === 'string' ? stream.security : 'none';
-      setNetwork(net);
-      setSecurity(sec);
-
-      const ws = (stream.wsSettings || {}) as Record<string, unknown>;
-      setWsPath(typeof ws.path === 'string' ? ws.path : '/');
-      setWsHost(typeof ws.host === 'string' ? ws.host : '');
-
-      const gr = (stream.grpcSettings || {}) as Record<string, unknown>;
-      setGrpcServiceName(typeof gr.serviceName === 'string' ? gr.serviceName : '');
-
-      setHttpUpgradeDraft(parseHttpUpgradeTransportDraft(stream));
-      setXhttpDraft(parseXhttpTransportDraft(stream));
-      setHysteriaDraft(parseHysteriaTransportDraft(stream));
-
-      const rl = (stream.realitySettings || {}) as Record<string, unknown>;
-      const rlSub = (rl.settings || {}) as Record<string, unknown>;
-      setRealityTarget(
-        typeof rl.target === 'string' && rl.target ? rl.target : 'www.microsoft.com:443',
-      );
-      setRealityServerNames(
-        Array.isArray(rl.serverNames) && rl.serverNames.length > 0
-          ? rl.serverNames.join(',')
-          : 'www.microsoft.com',
-      );
-      setRealityPrivateKey(typeof rl.privateKey === 'string' ? rl.privateKey : '');
-      setRealityPublicKey(typeof rlSub.publicKey === 'string' ? rlSub.publicKey : '');
-      setRealityShortIds(
-        Array.isArray(rl.shortIds) ? rl.shortIds.join(',') : RandomUtil.randomShortIds(),
-      );
-      setRealityFingerprint(coerceRealityFingerprint(rlSub.fingerprint ?? rl.fingerprint));
-
-      const upParsed = parseLimitFallbackDraft(rl.limitFallbackUpload);
-      const downParsed = parseLimitFallbackDraft(rl.limitFallbackDownload);
-      setLimitFallbackUpload(upParsed.draft);
-      setLimitFallbackDownload(downParsed.draft);
-      setLimitFallbackOpen(upParsed.hasNonZero || downParsed.hasNonZero);
-
-      const tls = (stream.tlsSettings || {}) as Record<string, unknown>;
-      const tlsSub = parseJsonRecord(tls.settings);
-      setTlsServerName(typeof tls.serverName === 'string' ? tls.serverName : '');
-      const certs = Array.isArray(tls.certificates)
-        ? (tls.certificates as Array<Record<string, unknown>>)
-        : [];
-      setTlsCertFile(
-        typeof certs[0]?.certificateFile === 'string' ? certs[0].certificateFile : '',
-      );
-      setTlsKeyFile(typeof certs[0]?.keyFile === 'string' ? certs[0].keyFile : '');
-      setTlsFingerprint(coerceTlsFingerprint(tlsSub.fingerprint ?? tls.fingerprint));
-      setTlsCertPin(
-        Array.isArray(tlsSub.pinnedPeerCertSha256)
-          ? tlsSub.pinnedPeerCertSha256
-              .filter((x): x is string => typeof x === 'string')
-              .join(',')
-          : '',
-      );
-      setTlsVerifyCertByName(
-        typeof tlsSub.verifyPeerCertByName === 'string' ? tlsSub.verifyPeerCertByName : '',
-      );
-
-      const settingsObj = (form.settings || {}) as Record<string, unknown>;
-      const decVal =
-        typeof settingsObj.decryption === 'string' && settingsObj.decryption.trim()
-          ? settingsObj.decryption.trim()
-          : 'none';
-      const encVal =
-        typeof settingsObj.encryption === 'string' && settingsObj.encryption.trim()
-          ? settingsObj.encryption.trim()
-          : 'none';
-      setVlessDecryption(decVal);
-      setVlessEncryption(encVal);
-      setVlessAuthPick(vlessEncryptionAuthKind(encVal) ?? 'x25519');
-
-      if (form.protocol === 'shadowsocks') {
-        const m =
-          typeof settingsObj.method === 'string' ? settingsObj.method : '2022-blake3-aes-256-gcm';
-        setSsMethod(m);
-        setSsPassword(
-          typeof settingsObj.password === 'string' && settingsObj.password
-            ? settingsObj.password
-            : RandomUtil.randomShadowsocksPassword(m),
-        );
-      }
-      setSniffingEnabled(form.sniffing?.enabled ?? false);
-
+      const draft = parseEditingInboundDraft(editingRow);
+      applyDraft(draft);
       if (
         typeof editingRow.id === 'number' &&
-        (form.protocol === 'vless' || form.protocol === 'trojan')
+        (draft.protocol === 'vless' || draft.protocol === 'trojan')
       ) {
         void loadExistingFallbacks(editingRow.id);
       } else {
@@ -535,50 +334,9 @@ export function NodeInboundDrawer({
         setHadStoredFallbacks(false);
       }
     } else {
-      setStep(realityPreset ? 2 : 0);
-      setRemark('');
-      setEnable(true);
-      setProtocol('vless');
-      setListen('');
-      setPort(String(RandomUtil.randomInteger(10000, 55000)));
-      setNetwork('tcp');
-      setSecurity('reality');
-      setVlessDecryption('none');
-      setVlessEncryption('none');
-      setVlessAuthPick('x25519');
+      applyDraft(createNewInboundDraft(realityPreset));
       setFallbacks([]);
       setHadStoredFallbacks(false);
-      setWsPath(`/${RandomUtil.randomLowerAndNum(8)}`);
-      setWsHost('');
-      setGrpcServiceName(RandomUtil.randomLowerAndNum(8));
-      setHttpUpgradeDraft(createDefaultHttpUpgradeDraft(`/${RandomUtil.randomLowerAndNum(8)}`));
-      setXhttpDraft(createDefaultXhttpDraft(`/${RandomUtil.randomLowerAndNum(8)}`));
-      setHysteriaDraft(createDefaultHysteriaDraft());
-      setRealityTarget(realityPreset?.target || 'www.microsoft.com:443');
-      setRealityServerNames(
-        realityPreset?.serverNames && realityPreset.serverNames.length > 0
-          ? realityPreset.serverNames.join(',')
-          : 'www.microsoft.com',
-      );
-      setRealityPrivateKey('');
-      setRealityPublicKey('');
-      setRealityShortIds(RandomUtil.randomShortIds());
-      setRealityFingerprint('chrome');
-      setLimitFallbackUpload({ ...EMPTY_LIMIT_FALLBACK });
-      setLimitFallbackDownload({ ...EMPTY_LIMIT_FALLBACK });
-      setLimitFallbackOpen(false);
-      setTlsServerName('');
-      setTlsCertFile('');
-      setTlsKeyFile('');
-      setTlsFingerprint('chrome');
-      setTlsCertPin('');
-      setTlsVerifyCertByName('');
-      setSsMethod('2022-blake3-aes-256-gcm');
-      setSsPassword(RandomUtil.randomShadowsocksPassword('2022-blake3-aes-256-gcm'));
-      setSniffingEnabled(false);
-      setShareAddrStrategy('node');
-      setShareAddr('');
-      setForceDirectSub(false);
       if (realityPreset) {
         void handleGenerateRealityKeys(true);
       }
@@ -589,35 +347,10 @@ export function NodeInboundDrawer({
     editingRow,
     nodeId,
     realityPreset,
+    applyDraft,
     handleGenerateRealityKeys,
     loadExistingFallbacks,
   ]);
-
-  const deriveChildFallbackDefaults = (childId: number): Partial<FallbackDraftRow> => {
-    const child = eligibleChildInbounds.find((ib) => ib.id === childId);
-    if (!child) return {};
-    const stream = parseJsonRecord(child.streamSettings);
-    const tls = parseJsonRecord(stream.tlsSettings);
-    const net = typeof stream.network === 'string' ? stream.network : '';
-    const sni = typeof tls.serverName === 'string' ? tls.serverName : '';
-    const alpnArr = Array.isArray(tls.alpn) ? tls.alpn : [];
-    const alpn = alpnArr.filter((v): v is string => typeof v === 'string').join(',');
-    let path = '';
-    if (net === 'ws') {
-      const ws = parseJsonRecord(stream.wsSettings);
-      if (typeof ws.path === 'string') path = ws.path;
-    } else if (net === 'grpc') {
-      const gr = parseJsonRecord(stream.grpcSettings);
-      if (typeof gr.serviceName === 'string') path = gr.serviceName;
-    } else if (net === 'httpupgrade') {
-      const hu = parseJsonRecord(stream.httpupgradeSettings);
-      if (typeof hu.path === 'string') path = hu.path;
-    } else if (net === 'xhttp') {
-      const xh = parseJsonRecord(stream.xhttpSettings);
-      if (typeof xh.path === 'string') path = xh.path;
-    }
-    return { name: sni, alpn, path, xver: 0 };
-  };
 
   const handleAddFallback = () => {
     setFallbacks((prev) => [
@@ -640,7 +373,7 @@ export function NodeInboundDrawer({
       const additions = eligibleChildInbounds
         .filter((ib) => !used.has(ib.id))
         .map<FallbackDraftRow>((ib) => {
-          const derived = deriveChildFallbackDefaults(ib.id);
+          const derived = deriveChildFallbackDefaults(eligibleChildInbounds, ib.id);
           return {
             rowKey: `fb-${++fallbackKeyRef.current}`,
             childId: ib.id,
@@ -667,7 +400,11 @@ export function NodeInboundDrawer({
         ) {
           const isPristine = !r.name && !r.alpn && !r.path && !r.dest && r.xver === 0;
           if (isPristine) {
-            return { ...r, ...patch, ...deriveChildFallbackDefaults(patch.childId) };
+            return {
+              ...r,
+              ...patch,
+              ...deriveChildFallbackDefaults(eligibleChildInbounds, patch.childId),
+            };
           }
         }
         return { ...r, ...patch };
@@ -732,253 +469,68 @@ export function NodeInboundDrawer({
   };
 
   const handleSave = async () => {
-    const portNum = Math.trunc(Number(port) || 0);
-    if (portNum < 1 || portNum > 65535) {
-      getMessage().error('端口号必须在 1–65535 之间');
-      setStep(0);
-      return;
-    }
-
-    const effectiveSec =
-      protocol === 'shadowsocks'
-        ? 'none'
-        : protocol === 'hysteria'
-          ? 'tls'
-          : security;
-
-    if (effectiveSec === 'reality' && (!realityPrivateKey.trim() || !realityPublicKey.trim())) {
-      getMessage().error('REALITY 安全模式需要填写或一键生成私钥与公钥');
-      setStep(2);
-      return;
-    }
-
-    const activeFallbacks = fallbacks.filter(
-      (r) => (r.childId && r.childId > 0) || r.dest.trim() !== '',
-    );
-
-    if (hasVlessDecryption && activeFallbacks.length > 0) {
-      getMessage().error('VLESS ENC 服务端解密不能与 Fallbacks 回落同时启用，请先删除回落规则或清空 ENC 解密密钥');
-      setStep(0);
-      return;
-    }
-
-    if (activeFallbacks.length > 0 && !canHostFallbacks) {
-      getMessage().error('Fallbacks 回落仅支持 VLESS / Trojan 搭配 TCP 传输与 TLS / REALITY 安全模式');
-      setStep(0);
-      return;
-    }
-
-    const baseForm =
-      isEdit && editingRow
-        ? rawInboundToFormValues(editingRow)
-        : rawInboundToFormValues({
-            protocol,
-            port: portNum,
-            listen: listen.trim(),
-            remark: remark.trim(),
-            enable,
-            nodeId,
-            settings: createDefaultInboundSettings(protocol) ?? {},
-          });
-
-    let nextSettings: Record<string, unknown>;
-    if (isEdit && editingRow && editingRow.protocol === protocol) {
-      nextSettings = { ...((baseForm.settings || {}) as Record<string, unknown>) };
-    } else {
-      nextSettings = {
-        ...((createDefaultInboundSettings(protocol) ?? {}) as Record<string, unknown>),
-      };
-    }
-
-    if (protocol === 'vless') {
-      nextSettings.decryption = vlessDecryption.trim() || 'none';
-      nextSettings.encryption = vlessEncryption.trim() || 'none';
-      delete nextSettings.fallbacks;
-    } else if (protocol === 'trojan') {
-      delete nextSettings.fallbacks;
-    } else if (protocol === 'shadowsocks') {
-      nextSettings.method = ssMethod;
-      nextSettings.password =
-        ssPassword.trim() || RandomUtil.randomShadowsocksPassword(ssMethod);
-      nextSettings.network = 'tcp,udp';
-    }
-
-    const effectiveNet = protocol === 'hysteria' ? 'hysteria' : network;
-
-    if (effectiveNet === 'hysteria') {
-      const hyErr = validateHysteriaTransportDraft(hysteriaDraft);
-      if (hyErr) {
-        getMessage().error(hyErr);
-        setStep(1);
-        return;
-      }
-    } else if (effectiveNet === 'xhttp') {
-      const xhErr = validateXhttpTransportDraft(xhttpDraft);
-      if (xhErr) {
-        getMessage().error(xhErr);
-        setStep(1);
-        return;
-      }
-    }
-
-    const streamSeed = fillStreamDefaults({
-      ...((baseForm.streamSettings || {}) as Record<string, unknown>),
-      network: effectiveNet,
-      security: effectiveSec,
-    });
-
-    if (effectiveNet === 'hysteria') {
-      applyHysteriaTransportDraft(streamSeed, hysteriaDraft);
-    } else if (effectiveNet === 'ws') {
-      streamSeed.wsSettings = {
-        ...((streamSeed.wsSettings || {}) as Record<string, unknown>),
-        path: wsPath.trim() || '/',
-        host: wsHost.trim(),
-      };
-    } else if (effectiveNet === 'xhttp') {
-      applyXhttpTransportDraft(streamSeed, xhttpDraft);
-    } else if (effectiveNet === 'grpc') {
-      streamSeed.grpcSettings = {
-        ...((streamSeed.grpcSettings || {}) as Record<string, unknown>),
-        serviceName: grpcServiceName.trim(),
-      };
-    } else if (effectiveNet === 'httpupgrade') {
-      applyHttpUpgradeTransportDraft(streamSeed, httpUpgradeDraft);
-    }
-
-    if (effectiveSec === 'reality') {
-      const prevReality = parseJsonRecord(streamSeed.realitySettings);
-      const prevRealitySub = parseJsonRecord(prevReality.settings);
-      const names = realityServerNames
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const sids = realityShortIds
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const nextReality: Record<string, unknown> = {
-        show: typeof prevReality.show === 'boolean' ? prevReality.show : false,
-        xver: typeof prevReality.xver === 'number' ? prevReality.xver : 0,
-        ...prevReality,
-        target: realityTarget.trim() || 'www.microsoft.com:443',
-        serverNames: names.length > 0 ? names : ['www.microsoft.com'],
-        privateKey: realityPrivateKey.trim(),
-        minClientVer: typeof prevReality.minClientVer === 'string' ? prevReality.minClientVer : '',
-        maxClientVer: typeof prevReality.maxClientVer === 'string' ? prevReality.maxClientVer : '',
-        maxTimediff: typeof prevReality.maxTimediff === 'number' ? prevReality.maxTimediff : 0,
-        shortIds: sids.length > 0 ? sids : [''],
-        mldsa65Seed: typeof prevReality.mldsa65Seed === 'string' ? prevReality.mldsa65Seed : '',
-        settings: {
-          serverName: '',
-          spiderX: '/',
-          mldsa65Verify: '',
-          ...prevRealitySub,
-          fingerprint: realityFingerprint || 'chrome',
-          publicKey: realityPublicKey.trim(),
-        },
-      };
-      const upLimit = serializeLimitFallbackDraft(limitFallbackUpload);
-      const downLimit = serializeLimitFallbackDraft(limitFallbackDownload);
-      if (upLimit) {
-        nextReality.limitFallbackUpload = upLimit;
-      } else {
-        delete nextReality.limitFallbackUpload;
-      }
-      if (downLimit) {
-        nextReality.limitFallbackDownload = downLimit;
-      } else {
-        delete nextReality.limitFallbackDownload;
-      }
-      streamSeed.realitySettings = nextReality;
-    } else if (effectiveSec === 'tls') {
-      const prevTls = parseJsonRecord(streamSeed.tlsSettings);
-      const prevTlsSub = parseJsonRecord(prevTls.settings);
-      const prevCerts = Array.isArray(prevTls.certificates)
-        ? (prevTls.certificates as Array<Record<string, unknown>>)
-        : [];
-      const preservedInlineCerts = prevCerts.filter(
-        (c) => Array.isArray(c.certificate) && c.certificate.length > 0,
-      );
-      const pins = tlsCertPin
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-      streamSeed.tlsSettings = {
-        ...prevTls,
-        serverName: tlsServerName.trim(),
-        alpn: protocol === 'hysteria' ? ['h3'] : ['h2', 'http/1.1'],
-        certificates:
-          tlsCertFile.trim() || tlsKeyFile.trim()
-            ? [
-                {
-                  certificateFile: tlsCertFile.trim(),
-                  keyFile: tlsKeyFile.trim(),
-                  ocspStapling: 3600,
-                },
-              ]
-            : preservedInlineCerts,
-        settings: {
-          echConfigList: '',
-          ...prevTlsSub,
-          fingerprint: tlsFingerprint,
-          pinnedPeerCertSha256: pins,
-          verifyPeerCertByName: tlsVerifyCertByName.trim(),
-        },
-      };
-    }
-
-    const finalForm = rawInboundToFormValues({
-      ...baseForm,
-      remark: remark.trim(),
-      enable,
-      listen: listen.trim(),
-      port: portNum,
-      protocol,
+    const built = buildInboundWirePayload({
+      isEdit,
+      editingRow,
       nodeId,
-      tag: composeInboundTag({
-        port: portNum,
-        nodeId: isLocalNode ? null : nodeId,
-        protocol,
-        streamSettings: streamSeed,
-        settings: nextSettings,
-      }),
+      isLocalNode,
+      remark,
+      enable,
+      protocol,
+      listen,
+      port,
+      network,
+      security,
+      vlessDecryption,
+      vlessEncryption,
+      hasVlessDecryption,
+      canHostFallbacks,
+      fallbacks,
+      hadStoredFallbacks,
+      wsPath,
+      wsHost,
+      grpcServiceName,
+      httpUpgradeDraft,
+      xhttpDraft,
+      hysteriaDraft,
+      realityTarget,
+      realityServerNames,
+      realityPrivateKey,
+      realityPublicKey,
+      realityShortIds,
+      realityFingerprint,
+      limitFallbackUpload,
+      limitFallbackDownload,
+      tlsServerName,
+      tlsCertFile,
+      tlsKeyFile,
+      tlsFingerprint,
+      tlsCertPin,
+      tlsVerifyCertByName,
+      ssMethod,
+      ssPassword,
+      sniffingEnabled,
       shareAddrStrategy,
-      shareAddr: shareAddrStrategy === 'custom' ? shareAddr.trim() : '',
+      shareAddr,
       forceDirectSub,
-      settings: nextSettings,
-      streamSettings: streamSeed,
-      sniffing: {
-        enabled: sniffingEnabled,
-        destOverride: ['http', 'tls', 'quic', 'fakedns'],
-        metadataOnly: false,
-        routeOnly: false,
-        ipsExcluded: [],
-        domainsExcluded: [],
-      },
     });
-    const wire = formValuesToWirePayload(finalForm);
 
-    const shouldSyncFallbacks =
-      (protocol === 'vless' || protocol === 'trojan') &&
-      (activeFallbacks.length > 0 || hadStoredFallbacks);
+    if (!built.ok) {
+      getMessage().error(built.error);
+      setStep(built.step);
+      return;
+    }
 
-    const fallbackPayload = {
-      fallbacks: activeFallbacks.map((item, idx) => ({
-        childId: item.childId ?? 0,
-        name: item.name.trim(),
-        alpn: item.alpn.trim(),
-        path: item.path.trim(),
-        dest: item.dest.trim(),
-        xver: Math.max(0, Math.min(2, Math.trunc(Number(item.xver) || 0))),
-        sortOrder: idx,
-      })),
-    };
+    const { wire, activeFallbacks, shouldSyncFallbacks, fallbackPayload } = built;
 
     setSaving(true);
     try {
-      if (isEdit && typeof editingRow?.id === 'number' && hadStoredFallbacks && activeFallbacks.length === 0) {
+      if (
+        isEdit &&
+        typeof editingRow?.id === 'number' &&
+        hadStoredFallbacks &&
+        activeFallbacks.length === 0
+      ) {
         const clearFbMsg = await HttpUtil.post(
           `/panel/api/inbounds/${editingRow.id}/fallbacks`,
           { fallbacks: [] },
@@ -1239,194 +791,17 @@ export function NodeInboundDrawer({
             ) : null}
 
             {protocol === 'vless' || protocol === 'trojan' ? (
-              <div className="xmb-inner space-y-3 p-3.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-[color:var(--xmb-text)]">
-                      Fallbacks 回落设置
-                    </span>
-                    <Badge tone={fallbacks.length > 0 ? 'primary' : 'neutral'}>
-                      {fallbacks.length} 条
-                    </Badge>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={!canHostFallbacks}
-                      onClick={handleAddFallback}
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      添加回落
-                    </Button>
-                    {eligibleChildInbounds.length > 0 ? (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={!canHostFallbacks}
-                        onClick={handleAddAllFallbacks}
-                      >
-                        一键添加本节点入站
-                      </Button>
-                    ) : null}
-                  </div>
-                </div>
-
-                {!canHostFallbacks ? (
-                  <p className="text-[11px] text-[color:var(--xmb-warn)]">
-                    {hasVlessDecryption
-                      ? '已启用 VLESS ENC 服务端解密：Xray 不允许同时启用 Fallbacks 回落（如需回落请先清空 ENC 密钥）。'
-                      : 'Fallbacks 回落仅在传输协议为 TCP 且安全模式为 TLS 或 REALITY 时生效。'}
-                  </p>
-                ) : fallbacks.length === 0 ? (
-                  <p className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                    尚未配置回落规则。可按 SNI / ALPN / Path 将非代理探测流量分流至本节点其他入站或本地 Web 服务端口。
-                  </p>
-                ) : null}
-
-                {fallbacks.length > 0 ? (
-                  <div className="space-y-2.5">
-                    {fallbacks.map((fb, idx) => (
-                      <div
-                        key={fb.rowKey}
-                        className="rounded-[10px] border border-[color:var(--xmb-border-subtle)] bg-[color:var(--xmb-card)] p-2.5 space-y-2"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <NativeSelect
-                            aria-label={`回落规则 ${idx + 1} 关联入站`}
-                            value={fb.childId ? String(fb.childId) : '0'}
-                            onChange={(e) => {
-                              const picked = Number(e.target.value);
-                              handleUpdateFallback(fb.rowKey, {
-                                childId: picked > 0 ? picked : null,
-                              });
-                            }}
-                            className="h-8 flex-1 text-xs"
-                          >
-                            <option value="0">手动指定目标地址 / 端口（不关联入站）</option>
-                            {eligibleChildInbounds.map((ib) => (
-                              <option key={ib.id} value={ib.id}>
-                                {ib.remark || ib.tag || `#${ib.id}`} · {(ib.protocol || '').toUpperCase()}:{ib.port}
-                              </option>
-                            ))}
-                          </NativeSelect>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            disabled={idx === 0}
-                            aria-label={`上移回落规则 ${idx + 1}`}
-                            onClick={() => handleMoveFallback(idx, -1)}
-                          >
-                            <ArrowUp className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            disabled={idx === fallbacks.length - 1}
-                            aria-label={`下移回落规则 ${idx + 1}`}
-                            onClick={() => handleMoveFallback(idx, 1)}
-                          >
-                            <ArrowDown className="h-3.5 w-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-7 w-7"
-                            aria-label={`删除回落规则 ${idx + 1}`}
-                            onClick={() => handleRemoveFallback(fb.rowKey)}
-                          >
-                            <Trash2 className="h-3.5 w-3.5 text-[color:var(--xmb-danger)]" />
-                          </Button>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                          <label className="block space-y-0.5">
-                            <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                              SNI
-                            </span>
-                            <Input
-                              aria-label={`回落规则 ${idx + 1} SNI`}
-                              value={fb.name}
-                              onChange={(e) =>
-                                handleUpdateFallback(fb.rowKey, { name: e.target.value })
-                              }
-                              placeholder="任意"
-                              className="h-7 text-xs"
-                            />
-                          </label>
-                          <label className="block space-y-0.5">
-                            <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                              ALPN
-                            </span>
-                            <Input
-                              aria-label={`回落规则 ${idx + 1} ALPN`}
-                              value={fb.alpn}
-                              onChange={(e) =>
-                                handleUpdateFallback(fb.rowKey, { alpn: e.target.value })
-                              }
-                              placeholder="h2 / http/1.1"
-                              className="h-7 text-xs"
-                            />
-                          </label>
-                          <label className="block space-y-0.5">
-                            <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                              Path
-                            </span>
-                            <Input
-                              aria-label={`回落规则 ${idx + 1} Path`}
-                              value={fb.path}
-                              onChange={(e) =>
-                                handleUpdateFallback(fb.rowKey, { path: e.target.value })
-                              }
-                              placeholder="/ws"
-                              className="h-7 text-xs"
-                            />
-                          </label>
-                          <label className="block space-y-0.5">
-                            <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                              目标 Dest
-                            </span>
-                            <Input
-                              aria-label={`回落规则 ${idx + 1} Dest`}
-                              value={fb.dest}
-                              onChange={(e) =>
-                                handleUpdateFallback(fb.rowKey, { dest: e.target.value })
-                              }
-                              placeholder={fb.childId ? '自动推导' : '8080 或 127.0.0.1:80'}
-                              className="h-7 font-mono text-xs"
-                            />
-                          </label>
-                          <label className="block space-y-0.5">
-                            <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                              xver
-                            </span>
-                            <NativeSelect
-                              aria-label={`回落规则 ${idx + 1} xver`}
-                              value={String(fb.xver)}
-                              onChange={(e) =>
-                                handleUpdateFallback(fb.rowKey, { xver: Number(e.target.value) || 0 })
-                              }
-                              className="h-7 text-xs"
-                            >
-                              <option value="0">0 (关闭)</option>
-                              <option value="1">1 (PROXY v1)</option>
-                              <option value="2">2 (PROXY v2)</option>
-                            </NativeSelect>
-                          </label>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
+              <InboundFallbacksSection
+                fallbacks={fallbacks}
+                canHostFallbacks={canHostFallbacks}
+                hasVlessDecryption={hasVlessDecryption}
+                eligibleChildInbounds={eligibleChildInbounds}
+                onAddFallback={handleAddFallback}
+                onAddAllFallbacks={handleAddAllFallbacks}
+                onUpdateFallback={handleUpdateFallback}
+                onMoveFallback={handleMoveFallback}
+                onRemoveFallback={handleRemoveFallback}
+              />
             ) : null}
           </div>
         ) : null}
@@ -1454,446 +829,58 @@ export function NodeInboundDrawer({
         ) : null}
 
         {step === 2 ? (
-          <div className="space-y-4">
-            {protocol === 'shadowsocks' ? (
-              <div className="xmb-inner p-4 text-xs text-[color:var(--xmb-text-muted)]">
-                Shadowsocks 已自带 AEAD 传输加密（{ssMethod}），无需外层 TLS / REALITY。
-              </div>
-            ) : (
-              <div className="xmb-inner space-y-3 p-3.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[color:var(--xmb-text)]">
-                    传输层安全模式
-                  </span>
-                  {protocol !== 'hysteria' ? (
-                    <div className="flex items-center gap-1.5">
-                      {(
-                        [
-                          ['none', '无加密'],
-                          ['tls', 'TLS'],
-                          ...(protocol === 'vless' || protocol === 'trojan'
-                            ? ([['reality', 'REALITY']] as const)
-                            : []),
-                        ] as const
-                      ).map(([val, label]) => (
-                        <button
-                          key={val}
-                          type="button"
-                          onClick={() => setSecurity(val)}
-                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium cursor-pointer ${
-                            security === val
-                              ? 'bg-[color:var(--xmb-inbound)] text-white'
-                              : 'bg-[color:var(--xmb-card)] text-[color:var(--xmb-text-muted)]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  ) : (
-                    <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                      Hysteria2 强制启用 TLS
-                    </span>
-                  )}
-                </div>
-
-                {security === 'reality' && protocol !== 'hysteria' ? (
-                  <div className="space-y-3 pt-1">
-                    <div className="rounded-[10px] border border-[color:var(--xmb-border-subtle)] bg-[color:var(--xmb-card)] p-2.5 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[color:var(--xmb-text)]">
-                          从当前节点就近探测 REALITY 伪装目标
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <Input
-                            value={inlineScanQuery}
-                            onChange={(e) => setInlineScanQuery(e.target.value)}
-                            placeholder="留空扫推荐预设，或输入域名"
-                            aria-label="候选探测域名"
-                            className="h-7 w-44 text-xs"
-                          />
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="secondary"
-                            disabled={inlineScanning}
-                            onClick={() => {
-                              void handleInlineRealityScan();
-                            }}
-                          >
-                            <Radar
-                              className={`h-3.5 w-3.5 ${inlineScanning ? 'animate-spin' : ''}`}
-                            />
-                            {inlineScanning ? '探测中…' : '本节点探测'}
-                          </Button>
-                        </div>
-                      </div>
-
-                      {inlineScanResults.length > 0 ? (
-                        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                          {inlineScanResults.map((item) => {
-                            const sans =
-                              Array.isArray(item.serverNames) && item.serverNames.length > 0
-                                ? item.serverNames.slice(0, 3)
-                                : [item.host];
-                            return (
-                              <button
-                                key={item.target}
-                                type="button"
-                                onClick={() => {
-                                  setRealityTarget(item.target);
-                                  setRealityServerNames(sans.join(','));
-                                  if (!realityPrivateKey.trim()) {
-                                    void handleGenerateRealityKeys(true);
-                                  }
-                                }}
-                                className="flex items-center justify-between rounded-md border border-[color:var(--xmb-border-subtle)] px-2.5 py-1.5 text-left text-xs hover:border-[color:var(--xmb-inbound)] cursor-pointer"
-                              >
-                                <span className="truncate font-mono">{item.target}</span>
-                                <Badge tone="green">{item.latencyMs} ms · 选用</Badge>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      ) : null}
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          伪装目标 Target (host:port)
-                        </span>
-                        <Input
-                          value={realityTarget}
-                          onChange={(e) => setRealityTarget(e.target.value)}
-                          placeholder="www.microsoft.com:443"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          允许 SNI（逗号分隔）
-                        </span>
-                        <Input
-                          value={realityServerNames}
-                          onChange={(e) => setRealityServerNames(e.target.value)}
-                          placeholder="www.microsoft.com"
-                        />
-                      </label>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                        X25519 密钥对
-                      </span>
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={genKeyLoading}
-                        onClick={() => {
-                          void handleGenerateRealityKeys(false);
-                        }}
-                      >
-                        <Sparkles className="h-3.5 w-3.5" />
-                        {genKeyLoading ? '生成中…' : '一键生成密钥对'}
-                      </Button>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          私钥 PrivateKey *
-                        </span>
-                        <Input
-                          value={realityPrivateKey}
-                          onChange={(e) => setRealityPrivateKey(e.target.value)}
-                          className="font-mono text-xs"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          公钥 PublicKey *
-                        </span>
-                        <Input
-                          value={realityPublicKey}
-                          onChange={(e) => setRealityPublicKey(e.target.value)}
-                          className="font-mono text-xs"
-                        />
-                      </label>
-                    </div>
-
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          ShortIds（逗号分隔 hex）
-                        </span>
-                        <Input
-                          value={realityShortIds}
-                          onChange={(e) => setRealityShortIds(e.target.value)}
-                          className="font-mono text-xs"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          浏览器指纹模拟（uTLS Fingerprint）
-                        </span>
-                        <NativeSelect
-                          aria-label="REALITY uTLS 浏览器指纹"
-                          value={realityFingerprint}
-                          onChange={(e) =>
-                            setRealityFingerprint(e.target.value as UtlsFingerprint)
-                          }
-                        >
-                          {REALITY_FINGERPRINT_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </NativeSelect>
-                      </label>
-                    </div>
-
-                    <div className="rounded-[10px] border border-[color:var(--xmb-border-subtle)] bg-[color:var(--xmb-card)] p-2.5 space-y-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setLimitFallbackOpen((prev) => !prev)}
-                        className="flex w-full items-center justify-between text-left text-xs font-medium text-[color:var(--xmb-text)] cursor-pointer"
-                      >
-                        <span>Fallbacks 限制（REALITY 探测回落流量限速）</span>
-                        <ChevronDown
-                          className={`h-4 w-4 text-[color:var(--xmb-text-muted)] transition-transform ${
-                            limitFallbackOpen ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
-
-                      {limitFallbackOpen ? (
-                        <div className="space-y-3 pt-1">
-                          <p className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                            限制非代理连接转发到伪装目标网站的速率，防止服务器带宽被扫描器盗用（0 表示不限速）。
-                          </p>
-
-                          <div className="space-y-1.5">
-                            <div className="text-xs font-medium text-[color:var(--xmb-text)]">
-                              限制 Fallback 上传
-                            </div>
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                              <label className="block space-y-0.5">
-                                <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                                  全速阈值 afterBytes (B)
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  aria-label="Fallback 上传全速阈值"
-                                  value={limitFallbackUpload.afterBytes}
-                                  onChange={(e) =>
-                                    setLimitFallbackUpload((prev) => ({
-                                      ...prev,
-                                      afterBytes: e.target.value,
-                                    }))
-                                  }
-                                  className="h-8 tabular-nums text-xs"
-                                />
-                              </label>
-                              <label className="block space-y-0.5">
-                                <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                                  速率上限 bytesPerSec (B/s)
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  aria-label="Fallback 上传速率上限"
-                                  value={limitFallbackUpload.bytesPerSec}
-                                  onChange={(e) =>
-                                    setLimitFallbackUpload((prev) => ({
-                                      ...prev,
-                                      bytesPerSec: e.target.value,
-                                    }))
-                                  }
-                                  className="h-8 tabular-nums text-xs"
-                                />
-                              </label>
-                              <label className="block space-y-0.5">
-                                <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                                  突发速率 burstBytesPerSec
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  aria-label="Fallback 上传突发速率"
-                                  value={limitFallbackUpload.burstBytesPerSec}
-                                  onChange={(e) =>
-                                    setLimitFallbackUpload((prev) => ({
-                                      ...prev,
-                                      burstBytesPerSec: e.target.value,
-                                    }))
-                                  }
-                                  className="h-8 tabular-nums text-xs"
-                                />
-                              </label>
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <div className="text-xs font-medium text-[color:var(--xmb-text)]">
-                              限制 Fallback 下载
-                            </div>
-                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                              <label className="block space-y-0.5">
-                                <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                                  全速阈值 afterBytes (B)
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  aria-label="Fallback 下载全速阈值"
-                                  value={limitFallbackDownload.afterBytes}
-                                  onChange={(e) =>
-                                    setLimitFallbackDownload((prev) => ({
-                                      ...prev,
-                                      afterBytes: e.target.value,
-                                    }))
-                                  }
-                                  className="h-8 tabular-nums text-xs"
-                                />
-                              </label>
-                              <label className="block space-y-0.5">
-                                <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                                  速率上限 bytesPerSec (B/s)
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  aria-label="Fallback 下载速率上限"
-                                  value={limitFallbackDownload.bytesPerSec}
-                                  onChange={(e) =>
-                                    setLimitFallbackDownload((prev) => ({
-                                      ...prev,
-                                      bytesPerSec: e.target.value,
-                                    }))
-                                  }
-                                  className="h-8 tabular-nums text-xs"
-                                />
-                              </label>
-                              <label className="block space-y-0.5">
-                                <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
-                                  突发速率 burstBytesPerSec
-                                </span>
-                                <Input
-                                  type="number"
-                                  min={0}
-                                  aria-label="Fallback 下载突发速率"
-                                  value={limitFallbackDownload.burstBytesPerSec}
-                                  onChange={(e) =>
-                                    setLimitFallbackDownload((prev) => ({
-                                      ...prev,
-                                      burstBytesPerSec: e.target.value,
-                                    }))
-                                  }
-                                  className="h-8 tabular-nums text-xs"
-                                />
-                              </label>
-                            </div>
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                ) : null}
-
-                {security === 'tls' || protocol === 'hysteria' ? (
-                  <div className="space-y-3 pt-1">
-                    <p className="text-[11px] leading-relaxed text-[color:var(--xmb-text-muted)]">
-                      {isLocalNode
-                        ? '填写主控本机上的 TLS 证书与私钥绝对路径，以及客户端连接时使用的 SNI 域名。'
-                        : '被控节点请填写该被控 VPS 本机上的证书与私钥绝对路径（例如在被控端通过 acme.sh 自动申请续期的路径）以及对应的 SNI 域名。'}
-                    </p>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          SNI 域名
-                        </span>
-                        <Input
-                          aria-label="TLS SNI 域名"
-                          value={tlsServerName}
-                          onChange={(e) => setTlsServerName(e.target.value)}
-                          placeholder="node.example.com"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          客户端浏览器指纹（uTLS Fingerprint）
-                        </span>
-                        <NativeSelect
-                          aria-label="TLS uTLS 浏览器指纹"
-                          value={tlsFingerprint}
-                          onChange={(e) => setTlsFingerprint(e.target.value as TlsFingerprint)}
-                        >
-                          {TLS_FINGERPRINT_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </NativeSelect>
-                      </label>
-                    </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          节点本机证书路径（certificateFile）
-                        </span>
-                        <Input
-                          aria-label="节点证书路径"
-                          value={tlsCertFile}
-                          onChange={(e) => setTlsCertFile(e.target.value)}
-                          placeholder="/etc/ssl/cert.pem"
-                          className="font-mono text-xs"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          节点本机私钥路径（keyFile）
-                        </span>
-                        <Input
-                          aria-label="节点私钥路径"
-                          value={tlsKeyFile}
-                          onChange={(e) => setTlsKeyFile(e.target.value)}
-                          placeholder="/etc/ssl/key.pem"
-                          className="font-mono text-xs"
-                        />
-                      </label>
-                    </div>
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          证书 SHA-256 指纹固定（pinSHA256，可选）
-                        </span>
-                        <Input
-                          aria-label="TLS 证书 SHA-256 指纹"
-                          value={tlsCertPin}
-                          onChange={(e) => setTlsCertPin(e.target.value)}
-                          placeholder="自签证书可填 hex/base64 指纹，正规证书留空"
-                          className="font-mono text-xs"
-                        />
-                      </label>
-                      <label className="block space-y-1">
-                        <span className="text-xs text-[color:var(--xmb-text-muted)]">
-                          按名称校验证书（vcn，可选）
-                        </span>
-                        <Input
-                          aria-label="按名称校验证书 vcn"
-                          value={tlsVerifyCertByName}
-                          onChange={(e) => setTlsVerifyCertByName(e.target.value)}
-                          placeholder="留空默认按 SNI 校验"
-                        />
-                      </label>
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            )}
-          </div>
+          <InboundSecurityStep
+            protocol={protocol}
+            isLocalNode={isLocalNode}
+            ssMethod={ssMethod}
+            security={security}
+            onSecurityChange={setSecurity}
+            inlineScanQuery={inlineScanQuery}
+            onInlineScanQueryChange={setInlineScanQuery}
+            inlineScanning={inlineScanning}
+            inlineScanResults={inlineScanResults}
+            onInlineRealityScan={() => {
+              void handleInlineRealityScan();
+            }}
+            realityTarget={realityTarget}
+            onRealityTargetChange={setRealityTarget}
+            realityServerNames={realityServerNames}
+            onRealityServerNamesChange={setRealityServerNames}
+            realityPrivateKey={realityPrivateKey}
+            onRealityPrivateKeyChange={setRealityPrivateKey}
+            realityPublicKey={realityPublicKey}
+            onRealityPublicKeyChange={setRealityPublicKey}
+            realityShortIds={realityShortIds}
+            onRealityShortIdsChange={setRealityShortIds}
+            realityFingerprint={realityFingerprint}
+            onRealityFingerprintChange={setRealityFingerprint}
+            genKeyLoading={genKeyLoading}
+            onGenerateRealityKeys={(silentToast) => {
+              void handleGenerateRealityKeys(silentToast);
+            }}
+            limitFallbackOpen={limitFallbackOpen}
+            onToggleLimitFallbackOpen={() => setLimitFallbackOpen((prev) => !prev)}
+            limitFallbackUpload={limitFallbackUpload}
+            onLimitFallbackUploadChange={(patch) =>
+              setLimitFallbackUpload((prev) => ({ ...prev, ...patch }))
+            }
+            limitFallbackDownload={limitFallbackDownload}
+            onLimitFallbackDownloadChange={(patch) =>
+              setLimitFallbackDownload((prev) => ({ ...prev, ...patch }))
+            }
+            tlsServerName={tlsServerName}
+            onTlsServerNameChange={setTlsServerName}
+            tlsFingerprint={tlsFingerprint}
+            onTlsFingerprintChange={setTlsFingerprint}
+            tlsCertFile={tlsCertFile}
+            onTlsCertFileChange={setTlsCertFile}
+            tlsKeyFile={tlsKeyFile}
+            onTlsKeyFileChange={setTlsKeyFile}
+            tlsCertPin={tlsCertPin}
+            onTlsCertPinChange={setTlsCertPin}
+            tlsVerifyCertByName={tlsVerifyCertByName}
+            onTlsVerifyCertByNameChange={setTlsVerifyCertByName}
+          />
         ) : null}
 
         {step === 3 ? (
