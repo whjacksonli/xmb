@@ -241,7 +241,7 @@ esac
 				t.Fatal(err)
 			}
 			changes := filepath.Join(dir, "changes")
-			source := upgradeScriptFunction(t, "update.sh", "config_after_update") + "\nxui_folder=" + upgradeShellQuote(dir) + "\nconfig_after_update\n"
+			source := upgradeScriptFunction(t, "update.sh", "config_after_update") + "\nxmb_folder=" + upgradeShellQuote(dir) + "\nconfig_after_update\n"
 			out, err := runUpgradeShell(t, source, "TEST_BASE_PATH="+path, "TEST_CHANGES="+changes)
 			if err != nil {
 				t.Fatalf("config update failed: %s (%v)", out, err)
