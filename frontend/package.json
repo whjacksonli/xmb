@@ -1,7 +1,7 @@
 {
   "name": "xmb-frontend",
   "private": true,
-  "version": "2.0.10",
+  "version": "2.1.0",
   "type": "module",
   "description": "XMB v2 panel frontend (React 19 + Tailwind CSS v4 + Vite 8).",
   "engines": {
