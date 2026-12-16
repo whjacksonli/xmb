@@ -123,7 +123,11 @@ export function nodeSyncBadge(node: Node): { label: string; tone: BadgeTone } {
   if (node.status === 'upgrade_required') {
     return { label: 'Agent 需升级', tone: 'amber' };
   }
-  if (node.agentUpgradeState === 'upgrading' || node.agentUpgradeState === 'restarting') {
+  if (
+    node.agentUpgradeState === 'upgrading' ||
+    node.agentUpgradeState === 'restarting' ||
+    node.agentUpgradeState === 'verifying'
+  ) {
     return { label: 'Agent 升级中', tone: 'primary' };
   }
   if (node.agentUpgradeState === 'unsupported') {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { z } from 'zod';
-import { AlertTriangle, LayoutGrid, List, Plus, RefreshCw, Search } from 'lucide-react';
+import { AlertTriangle, ArrowUpCircle, LayoutGrid, List, Plus, RefreshCw, Search } from 'lucide-react';
 import { keys } from '@/api/queryKeys';
 import { fetchForwardsList } from '@/api/queries/useForwardsQuery';
 import { useNodesQuery } from '@/api/queries/useNodesQuery';
@@ -23,6 +23,7 @@ import { NodeCard, NodeRow, type NodeItemActions } from '@/components/xmb/NodeCa
 import { Flag } from '@/components/xmb/NodeBadges';
 import { NodeFormDrawer } from './NodeFormDrawer';
 import { NodeInstallModal } from './NodeInstallModal';
+import { AgentBatchUpgradeModal } from './AgentBatchUpgradeModal';
 
 export default function NodesPage() {
   const queryClient = useQueryClient();
@@ -43,6 +44,7 @@ export default function NodesPage() {
   const [provisionInfo, setProvisionInfo] = useState<AgentNodeProvisionResult | null>(null);
 
   const [syncingId, setSyncingId] = useState<number | null>(null);
+  const [batchUpgradeOpen, setBatchUpgradeOpen] = useState(false);
   const [deletingNode, setDeletingNode] = useState<Node | null>(null);
   const [deleteStep, setDeleteStep] = useState<1 | 2>(1);
   const [deleting, setDeleting] = useState(false);
@@ -87,6 +89,19 @@ export default function NodesPage() {
         f.terminalNodeId === targetId,
     );
   }, [allForwardsForDelete, deletingNode]);
+
+  const outdatedAgentCount = useMemo(
+    () =>
+      nodes.filter(
+        (n) =>
+          n.mode !== 'local' &&
+          n.mode !== 'external' &&
+          Boolean(n.agentLatestVersion) &&
+          Boolean(n.agentVersion) &&
+          n.agentVersion !== n.agentLatestVersion,
+      ).length,
+    [nodes],
+  );
 
   const countries = useMemo(() => {
     const set = new Set<string>();
@@ -219,6 +234,19 @@ export default function NodesPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setBatchUpgradeOpen(true)}
+          >
+            <ArrowUpCircle className="h-3.5 w-3.5" />
+            批量升级 Agent
+            {outdatedAgentCount > 0 ? (
+              <span className="rounded-full bg-[color:var(--xmb-warn)]/20 px-1.5 py-0.2 text-[10px] font-semibold text-[color:var(--xmb-warn)] tabular-nums">
+                {outdatedAgentCount}
+              </span>
+            ) : null}
+          </Button>
           <Button variant="secondary" size="sm" onClick={refresh}>
             <RefreshCw className="h-3.5 w-3.5" />
             刷新
@@ -371,6 +399,13 @@ export default function NodesPage() {
           setProvisionInfo(next);
           refresh();
         }}
+      />
+
+      <AgentBatchUpgradeModal
+        open={batchUpgradeOpen}
+        onOpenChange={setBatchUpgradeOpen}
+        nodes={nodes}
+        onRefreshNodes={refresh}
       />
 
       <Modal

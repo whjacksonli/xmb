@@ -39,6 +39,59 @@ export const EXAMPLES: Record<string, unknown> = {
     "nodeToken": "xmbt_0123456789abcdef0123456789abcdef0123456789abcdef",
     "usePin": false
   },
+  "AgentUpgradeBatchItem": {
+    "fromVersion": "",
+    "nodeId": 0,
+    "nodeName": "",
+    "reason": "",
+    "rolledBack": false,
+    "status": "",
+    "targetVersion": "",
+    "updatedAt": 0
+  },
+  "AgentUpgradeBatchRequest": {
+    "concurrency": 0,
+    "nodeIds": [
+      0
+    ]
+  },
+  "AgentUpgradeBatchRetryRequest": {
+    "batchId": "",
+    "nodeIds": [
+      0
+    ]
+  },
+  "AgentUpgradeBatchStatus": {
+    "activeSlots": 0,
+    "batchId": "",
+    "concurrencyLimit": 0,
+    "failed": 0,
+    "finishedAt": 0,
+    "items": [
+      {
+        "fromVersion": "",
+        "nodeId": 0,
+        "nodeName": "",
+        "reason": "",
+        "rolledBack": false,
+        "status": "",
+        "targetVersion": "",
+        "updatedAt": 0
+      }
+    ],
+    "queued": 0,
+    "queuedSlots": 0,
+    "restarting": 0,
+    "skipped": 0,
+    "startedAt": 0,
+    "state": "",
+    "succeeded": 0,
+    "targetVersion": "",
+    "total": 0,
+    "unsupported": 0,
+    "upgrading": 0,
+    "verifying": 0
+  },
   "AllSetting": {
     "agentAutoUpgrade": false,
     "agentConnectMode": "",

@@ -880,6 +880,7 @@ func (s *NodeService) HandleAgentHeartbeat(_ context.Context, nodeID int, remote
 }
 
 func (s *NodeService) HandleAgentOffline(nodeID int, reason string) {
+	s.notifyAgentUpgradeOffline(nodeID)
 	clearAgentLiveTraffic(nodeID)
 	clearAgentOnlineUsers(nodeID)
 	(&InboundService{}).ClearNodeOnlineClients(nodeID)

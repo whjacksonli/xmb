@@ -43,7 +43,9 @@ export function NodeAgentLogsTab({
   const agentOutdated =
     !isLocal && agentLatest !== '' && (node.agentVersion ?? '') !== agentLatest;
   const agentUpgradeBusy =
-    node.agentUpgradeState === 'upgrading' || node.agentUpgradeState === 'restarting';
+    node.agentUpgradeState === 'upgrading' ||
+    node.agentUpgradeState === 'restarting' ||
+    node.agentUpgradeState === 'verifying';
 
   const handleUpgradeAgent = async () => {
     setUpgradingAgent(true);
@@ -417,6 +419,7 @@ export function NodeAgentLogsTab({
 const AGENT_UPGRADE_STATE_LABEL: Record<string, { label: string; tone: 'amber' | 'red' | 'primary' }> = {
   upgrading: { label: '正在下载并校验新版本', tone: 'primary' },
   restarting: { label: '已替换二进制，等待 Agent 重启重连', tone: 'primary' },
+  verifying: { label: '新版本已重连，正在 20 秒稳定确认', tone: 'primary' },
   failed: { label: '升级失败', tone: 'red' },
   unsupported: { label: '需手动重装', tone: 'amber' },
 };

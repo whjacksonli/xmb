@@ -36,6 +36,7 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.GET("/xraySettings/:id", a.getNodeXraySettings)
 	g.GET("/logs/:id", a.getNodeLogs)
 	g.GET("/firewall/:id", a.getNodeFirewall)
+	g.GET("/upgradeAgentsStatus", a.getAgentUpgradeBatchStatus)
 
 	g.POST("/add", a.addNode)
 	g.POST("/update/:id", a.updateNode)
@@ -45,6 +46,8 @@ func (a *NodeController) initRouter(g *gin.RouterGroup) {
 	g.POST("/sync/:id", a.syncNode)
 	g.POST("/installXray/:id", a.installNodeXray)
 	g.POST("/upgradeAgent/:id", a.upgradeNodeAgent)
+	g.POST("/upgradeAgentsBatch", a.upgradeNodeAgentsBatch)
+	g.POST("/upgradeAgentsBatch/retry", a.retryNodeAgentsUpgradeBatch)
 	g.POST("/updateMasterEndpoints/:id", a.updateNodeMasterEndpoints)
 	g.POST("/updateMasterEndpointsAll", a.updateAllNodesMasterEndpoints)
 	g.POST("/xraySettings/:id", a.saveNodeXraySettings)
@@ -309,6 +312,47 @@ func (a *NodeController) upgradeNodeAgent(c *gin.Context) {
 		return
 	}
 	jsonMsgObj(c, "已下发 Agent 升级，节点将自动重启并重连", updated, nil)
+}
+
+func (a *NodeController) upgradeNodeAgentsBatch(c *gin.Context) {
+	var req service.AgentUpgradeBatchRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+			return
+		}
+	}
+	res, err := a.nodeService.StartAgentUpgradeBatch(req)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	jsonMsgObj(c, "已启动 Agent 分批升级任务", res, nil)
+}
+
+func (a *NodeController) getAgentUpgradeBatchStatus(c *gin.Context) {
+	res, err := a.nodeService.GetAgentUpgradeBatchStatus(c.Query("batchId"))
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	jsonObj(c, res, nil)
+}
+
+func (a *NodeController) retryNodeAgentsUpgradeBatch(c *gin.Context) {
+	var req service.AgentUpgradeBatchRetryRequest
+	if c.Request.ContentLength > 0 {
+		if err := c.ShouldBindJSON(&req); err != nil {
+			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+			return
+		}
+	}
+	res, err := a.nodeService.RetryAgentUpgradeBatch(req)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
+		return
+	}
+	jsonMsgObj(c, "已重新派发失败节点进行分批升级", res, nil)
 }
 
 func (a *NodeController) updateNodeMasterEndpoints(c *gin.Context) {

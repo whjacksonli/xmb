@@ -316,16 +316,17 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 // node/xray state is unchanged, and export per-job duration/skipped/error
 // counters.
 const (
-	cadenceXrayRunning     = "@every 1s"
-	cadenceAgentSync       = "@every 3s"
-	cadenceXrayRestart     = "@every 30s"
-	cadenceLocalProbe      = "@every 30s"
-	cadenceXrayTraffic     = "@every 5s"
-	cadenceClientIPScan    = "@every 10s"
-	cadenceForwardQuota    = "@every 1m"
-	cadenceNodeQuota       = "@every 5m"
-	cadenceNodePeriodReset = "0 5 0 * * *"
-	cadenceXrayLogPrune    = "@every 10m"
+	cadenceXrayRunning       = "@every 1s"
+	cadenceAgentSync         = "@every 3s"
+	cadenceXrayRestart       = "@every 30s"
+	cadenceLocalProbe        = "@every 30s"
+	cadenceXrayTraffic       = "@every 5s"
+	cadenceClientIPScan      = "@every 10s"
+	cadenceForwardQuota      = "@every 1m"
+	cadenceAgentUpgradeSweep = "@every 1m"
+	cadenceNodeQuota         = "@every 5m"
+	cadenceNodePeriodReset   = "0 5 0 * * *"
+	cadenceXrayLogPrune      = "@every 10m"
 )
 
 // startTask schedules background jobs (Xray checks, traffic jobs, cron
@@ -355,6 +356,9 @@ func (s *Server) startTask(restartXray bool) {
 
 	_, _ = s.cron.AddJob(cadenceClientIPScan, job.NewCheckClientIpJob())
 	_, _ = s.cron.AddJob(cadenceForwardQuota, job.NewForwardQuotaJob())
+	_, _ = s.cron.AddFunc(cadenceAgentUpgradeSweep, func() {
+		s.nodeService.ReconcileStaleAgentUpgrades()
+	})
 	_, _ = s.cron.AddJob(cadenceNodeQuota, job.NewNodeQuotaJob())
 	_, _ = s.cron.AddJob(cadenceNodePeriodReset, job.NewNodePeriodResetJob())
 	_, _ = s.cron.AddFunc(cadenceLocalProbe, func() {
@@ -362,6 +366,7 @@ func (s *Server) startTask(restartXray bool) {
 	})
 	go func() {
 		time.Sleep(8 * time.Second)
+		s.nodeService.ReconcileStaleAgentUpgrades()
 		job.NewNodePeriodResetJob().Run()
 		job.NewNodeQuotaJob().Run()
 	}()

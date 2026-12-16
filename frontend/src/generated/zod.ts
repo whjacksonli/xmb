@@ -50,6 +50,52 @@ export const AgentNodeProvisionResultSchema = z.object({
 });
 export type AgentNodeProvisionResult = z.infer<typeof AgentNodeProvisionResultSchema>;
 
+export const AgentUpgradeBatchItemSchema = z.object({
+  fromVersion: z.string().optional(),
+  nodeId: z.number().int(),
+  nodeName: z.string(),
+  reason: z.string().optional(),
+  rolledBack: z.boolean().optional(),
+  status: z.string(),
+  targetVersion: z.string().optional(),
+  updatedAt: z.number().int().optional(),
+});
+export type AgentUpgradeBatchItem = z.infer<typeof AgentUpgradeBatchItemSchema>;
+
+export const AgentUpgradeBatchRequestSchema = z.object({
+  concurrency: z.number().int().optional(),
+  nodeIds: z.array(z.number().int()),
+});
+export type AgentUpgradeBatchRequest = z.infer<typeof AgentUpgradeBatchRequestSchema>;
+
+export const AgentUpgradeBatchRetryRequestSchema = z.object({
+  batchId: z.string(),
+  nodeIds: z.array(z.number().int()).optional(),
+});
+export type AgentUpgradeBatchRetryRequest = z.infer<typeof AgentUpgradeBatchRetryRequestSchema>;
+
+export const AgentUpgradeBatchStatusSchema = z.object({
+  activeSlots: z.number().int(),
+  batchId: z.string(),
+  concurrencyLimit: z.number().int(),
+  failed: z.number().int(),
+  finishedAt: z.number().int().optional(),
+  items: z.array(z.lazy(() => AgentUpgradeBatchItemSchema)),
+  queued: z.number().int(),
+  queuedSlots: z.number().int(),
+  restarting: z.number().int(),
+  skipped: z.number().int(),
+  startedAt: z.number().int(),
+  state: z.string(),
+  succeeded: z.number().int(),
+  targetVersion: z.string(),
+  total: z.number().int(),
+  unsupported: z.number().int(),
+  upgrading: z.number().int(),
+  verifying: z.number().int(),
+});
+export type AgentUpgradeBatchStatus = z.infer<typeof AgentUpgradeBatchStatusSchema>;
+
 export const AllSettingSchema = z.object({
   agentAutoUpgrade: z.boolean(),
   agentConnectMode: z.string(),

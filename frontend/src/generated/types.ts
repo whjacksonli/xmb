@@ -35,6 +35,48 @@ export interface AgentNodeProvisionResult {
   usePin: boolean;
 }
 
+export interface AgentUpgradeBatchItem {
+  fromVersion?: string;
+  nodeId: number;
+  nodeName: string;
+  reason?: string;
+  rolledBack?: boolean;
+  status: string;
+  targetVersion?: string;
+  updatedAt?: number;
+}
+
+export interface AgentUpgradeBatchRequest {
+  concurrency?: number;
+  nodeIds: number[];
+}
+
+export interface AgentUpgradeBatchRetryRequest {
+  batchId: string;
+  nodeIds?: number[];
+}
+
+export interface AgentUpgradeBatchStatus {
+  activeSlots: number;
+  batchId: string;
+  concurrencyLimit: number;
+  failed: number;
+  finishedAt?: number;
+  items: AgentUpgradeBatchItem[];
+  queued: number;
+  queuedSlots: number;
+  restarting: number;
+  skipped: number;
+  startedAt: number;
+  state: string;
+  succeeded: number;
+  targetVersion: string;
+  total: number;
+  unsupported: number;
+  upgrading: number;
+  verifying: number;
+}
+
 export interface AllSetting {
   agentAutoUpgrade: boolean;
   agentConnectMode: string;

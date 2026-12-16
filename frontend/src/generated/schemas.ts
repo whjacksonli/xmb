@@ -115,6 +115,158 @@ export const SCHEMAS: Record<string, unknown> = {
     ],
     "type": "object"
   },
+  "AgentUpgradeBatchItem": {
+    "properties": {
+      "fromVersion": {
+        "type": "string"
+      },
+      "nodeId": {
+        "type": "integer"
+      },
+      "nodeName": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "rolledBack": {
+        "type": "boolean"
+      },
+      "status": {
+        "type": "string"
+      },
+      "targetVersion": {
+        "type": "string"
+      },
+      "updatedAt": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "nodeId",
+      "nodeName",
+      "status"
+    ],
+    "type": "object"
+  },
+  "AgentUpgradeBatchRequest": {
+    "properties": {
+      "concurrency": {
+        "type": "integer"
+      },
+      "nodeIds": {
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "nodeIds"
+    ],
+    "type": "object"
+  },
+  "AgentUpgradeBatchRetryRequest": {
+    "properties": {
+      "batchId": {
+        "type": "string"
+      },
+      "nodeIds": {
+        "items": {
+          "type": "integer"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "batchId"
+    ],
+    "type": "object"
+  },
+  "AgentUpgradeBatchStatus": {
+    "properties": {
+      "activeSlots": {
+        "type": "integer"
+      },
+      "batchId": {
+        "type": "string"
+      },
+      "concurrencyLimit": {
+        "type": "integer"
+      },
+      "failed": {
+        "type": "integer"
+      },
+      "finishedAt": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "items": {
+        "items": {
+          "$ref": "#/components/schemas/AgentUpgradeBatchItem"
+        },
+        "type": "array"
+      },
+      "queued": {
+        "type": "integer"
+      },
+      "queuedSlots": {
+        "type": "integer"
+      },
+      "restarting": {
+        "type": "integer"
+      },
+      "skipped": {
+        "type": "integer"
+      },
+      "startedAt": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "state": {
+        "type": "string"
+      },
+      "succeeded": {
+        "type": "integer"
+      },
+      "targetVersion": {
+        "type": "string"
+      },
+      "total": {
+        "type": "integer"
+      },
+      "unsupported": {
+        "type": "integer"
+      },
+      "upgrading": {
+        "type": "integer"
+      },
+      "verifying": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "activeSlots",
+      "batchId",
+      "concurrencyLimit",
+      "failed",
+      "items",
+      "queued",
+      "queuedSlots",
+      "restarting",
+      "skipped",
+      "startedAt",
+      "state",
+      "succeeded",
+      "targetVersion",
+      "total",
+      "unsupported",
+      "upgrading",
+      "verifying"
+    ],
+    "type": "object"
+  },
   "AllSetting": {
     "properties": {
       "agentAutoUpgrade": {

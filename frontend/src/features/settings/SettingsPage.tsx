@@ -691,7 +691,7 @@ export default function SettingsPage() {
               <div>
                 <div className="text-sm font-medium text-[color:var(--xmb-text)]">自动升级被控端</div>
                 <div className="text-xs text-[color:var(--xmb-text-muted)]">
-                  主控升级后，被控节点 xmb-agent 重连时自动下载同版本并替换重启；失败会自动回滚
+                  主控升级后，被控节点 xmb-agent 重连时按共享并发上限（默认 3 台）自动下载同版本并稳定重连确认；关闭后不影响手动单台与批量升级
                 </div>
               </div>
               <Switch

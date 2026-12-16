@@ -2,11 +2,17 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/whjacksonli/xmb/v2/internal/agentproto"
 	"github.com/whjacksonli/xmb/v2/internal/database"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
 )
 
 func stubMasterAgentTag(t *testing.T, tag string, ok bool) {
@@ -14,6 +20,57 @@ func stubMasterAgentTag(t *testing.T, tag string, ok bool) {
 	prev := masterAgentTagFunc
 	masterAgentTagFunc = func() (string, bool) { return tag, ok }
 	t.Cleanup(func() { masterAgentTagFunc = prev })
+}
+
+func resetAgentUpgradeTestEnv(t *testing.T) {
+	t.Helper()
+	sharedAgentUpgradeCoord.reset()
+	prevCall := agentUpgradeCallFunc
+	prevOnline := agentUpgradeOnlineFunc
+	prevAuto := agentUpgradeAutoEnabledFunc
+	prevStable := agentUpgradeStableWindow
+	prevConfirm := agentUpgradeConfirmTimeout
+	prevStale := agentUpgradeStaleAfter
+	t.Cleanup(func() {
+		sharedAgentUpgradeCoord.reset()
+		agentUpgradeCallFunc = prevCall
+		agentUpgradeOnlineFunc = prevOnline
+		agentUpgradeAutoEnabledFunc = prevAuto
+		agentUpgradeStableWindow = prevStable
+		agentUpgradeConfirmTimeout = prevConfirm
+		agentUpgradeStaleAfter = prevStale
+	})
+}
+
+func waitForCondition(t *testing.T, timeout time.Duration, fn func() bool, msg string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if fn() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for condition: %s", msg)
+}
+
+func createTestAgentNode(t *testing.T, svc *NodeService, name, ver string, enable bool) int {
+	t.Helper()
+	prov, err := svc.CreateAgentNode(NodeFormInput{
+		Name:    name,
+		Address: name + ".example.com",
+		Enable:  &enable,
+	}, "panel.example.com:2053", true)
+	if err != nil {
+		t.Fatalf("CreateAgentNode(%s): %v", name, err)
+	}
+	if err := database.GetDB().Model(model.Node{}).Where("id = ?", prov.Node.Id).Updates(map[string]any{
+		"agent_version": ver,
+		"status":        "online",
+	}).Error; err != nil {
+		t.Fatalf("seed agent version: %v", err)
+	}
+	return prov.Node.Id
 }
 
 func TestCompareAgentSemver(t *testing.T) {
@@ -61,6 +118,7 @@ func TestAgentAutoUpgradeTarget(t *testing.T) {
 }
 
 func TestReconcileAgentUpgradeOnHello(t *testing.T) {
+	resetAgentUpgradeTestEnv(t)
 	stubMasterAgentTag(t, "v2.0.3", true)
 	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
 		t.Fatalf("InitDB: %v", err)
@@ -101,5 +159,278 @@ func TestReconcileAgentUpgradeOnHello(t *testing.T) {
 				t.Fatalf("state/error = %q / %q; want %q / %q", got.AgentUpgradeState, got.AgentUpgradeError, tc.wantState, tc.wantError)
 			}
 		})
+	}
+}
+
+func TestAgentUpgradeSharedConcurrencyHoldsSlotUntilStableOrRollback(t *testing.T) {
+	resetAgentUpgradeTestEnv(t)
+	stubMasterAgentTag(t, "v2.1.0", true)
+	agentUpgradeStableWindow = 80 * time.Millisecond
+	agentUpgradeConfirmTimeout = 3 * time.Second
+	agentUpgradeAutoEnabledFunc = func() bool { return false }
+
+	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.CloseDB() })
+
+	svc := &NodeService{}
+	ids := make([]int, 5)
+	for i := range 5 {
+		ids[i] = createTestAgentNode(t, svc, fmt.Sprintf("edge-%d", i+1), "2.0.10", true)
+	}
+
+	var onlineMu sync.Mutex
+	onlineMap := make(map[int]bool, 5)
+	for _, id := range ids {
+		onlineMap[id] = true
+	}
+	agentUpgradeOnlineFunc = func(nodeID int) bool {
+		onlineMu.Lock()
+		defer onlineMu.Unlock()
+		return onlineMap[nodeID]
+	}
+
+	var calledMu sync.Mutex
+	calledNodes := make([]int, 0)
+	var maxInflight atomic.Int32
+	agentUpgradeCallFunc = func(_ context.Context, nodeID int, req agentproto.UpgradeAgentRequest, res *agentproto.UpgradeAgentResult) error {
+		calledMu.Lock()
+		calledNodes = append(calledNodes, nodeID)
+		calledMu.Unlock()
+		sharedAgentUpgradeCoord.mu.Lock()
+		cur := int32(len(sharedAgentUpgradeCoord.active))
+		sharedAgentUpgradeCoord.mu.Unlock()
+		for {
+			prev := maxInflight.Load()
+			if cur <= prev || maxInflight.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		res.FromVersion = "2.0.10"
+		res.ToVersion = "2.1.0"
+		res.Restarting = true
+		return nil
+	}
+
+	batch, err := svc.StartAgentUpgradeBatch(AgentUpgradeBatchRequest{NodeIDs: ids})
+	if err != nil {
+		t.Fatalf("StartAgentUpgradeBatch: %v", err)
+	}
+	if batch.ConcurrencyLimit != defaultAgentUpgradeConcurrency {
+		t.Fatalf("ConcurrencyLimit = %d, want %d", batch.ConcurrencyLimit, defaultAgentUpgradeConcurrency)
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && st.Restarting == 3 && st.Queued == 2
+	}, "first 3 nodes reach restarting while 2 remain queued")
+
+	time.Sleep(60 * time.Millisecond)
+	st, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+	if err != nil {
+		t.Fatalf("GetAgentUpgradeBatchStatus: %v", err)
+	}
+	if st.ActiveSlots != 3 || st.Queued != 2 || st.Succeeded != 0 {
+		t.Fatalf("slots must stay held while restarting, got %+v", st)
+	}
+	if maxInflight.Load() > 3 {
+		t.Fatalf("concurrency exceeded 3: max=%d", maxInflight.Load())
+	}
+
+	if _, dupErr := svc.UpgradeAgent(context.Background(), ids[0]); dupErr == nil {
+		t.Fatal("duplicate manual upgrade for active node should fail")
+	}
+	if _, dupErr := svc.UpgradeAgent(context.Background(), ids[3]); dupErr == nil {
+		t.Fatal("duplicate manual upgrade for queued node should fail")
+	}
+
+	svc.HandleAgentHello(context.Background(), ids[0], "198.51.100.1", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+	waitForCondition(t, time.Second, func() bool {
+		cur, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && cur.Verifying == 1
+	}, "node 1 enters verifying")
+
+	svc.HandleAgentOffline(ids[0], "transient disconnect")
+	waitForCondition(t, time.Second, func() bool {
+		cur, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && cur.Verifying == 0 && cur.Restarting == 3 && cur.Succeeded == 0
+	}, "disconnect during 20s window cancels verifying and keeps slot held")
+
+	svc.HandleAgentHello(context.Background(), ids[0], "198.51.100.1", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+	waitForCondition(t, 2*time.Second, func() bool {
+		cur, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && cur.Succeeded == 1 && cur.Queued == 1
+	}, "node 1 stabilizes and dispatches node 4")
+
+	svc.HandleAgentHello(context.Background(), ids[1], "198.51.100.2", 10, agentproto.HelloPayload{
+		AgentVersion: "2.0.10",
+		UpgradeError: "新版本 2.1.0 未能连回主控，已自动回滚到 2.0.10",
+	})
+	waitForCondition(t, 2*time.Second, func() bool {
+		cur, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && cur.Failed == 1 && cur.Queued == 0
+	}, "node 2 rollback releases slot and dispatches node 5")
+
+	for _, id := range []int{ids[2], ids[3], ids[4]} {
+		svc.HandleAgentHello(context.Background(), id, "198.51.100.9", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		cur, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && cur.State == AgentUpgradeBatchStateCompleted
+	}, "batch completes")
+
+	finalSt, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+	if err != nil {
+		t.Fatalf("final GetAgentUpgradeBatchStatus: %v", err)
+	}
+	if finalSt.Succeeded != 4 || finalSt.Failed != 1 || finalSt.ActiveSlots != 0 {
+		t.Fatalf("unexpected final status: %+v", finalSt)
+	}
+	foundRollback := false
+	for _, item := range finalSt.Items {
+		if item.NodeID == ids[1] {
+			if !item.RolledBack || item.Status != AgentUpgradeItemFailed || item.Reason == "" {
+				t.Fatalf("expected rollback metadata on node 2, got %+v", item)
+			}
+			foundRollback = true
+		}
+	}
+	if !foundRollback {
+		t.Fatal("missing node 2 item in final batch status")
+	}
+}
+
+func TestAgentUpgradeBatchSkipsAutoToggleAndRetryFailed(t *testing.T) {
+	resetAgentUpgradeTestEnv(t)
+	stubMasterAgentTag(t, "v2.1.0", true)
+	agentUpgradeStableWindow = 20 * time.Millisecond
+	agentUpgradeConfirmTimeout = 2 * time.Second
+
+	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.CloseDB() })
+
+	svc := &NodeService{}
+	offlineID := createTestAgentNode(t, svc, "offline-node", "2.0.10", true)
+	disabledID := createTestAgentNode(t, svc, "disabled-node", "2.0.10", false)
+	latestID := createTestAgentNode(t, svc, "latest-node", "2.1.0", true)
+	unsupportedID := createTestAgentNode(t, svc, "old-node", "2.0.2", true)
+	svc.setAgentUpgradeState(unsupportedID, AgentUpgradeStateUnsupported, "2.1.0", agentUpgradeUnsupportedMsg)
+	failThenOkID := createTestAgentNode(t, svc, "flaky-node", "2.0.10", true)
+
+	onlineSet := map[int]bool{
+		offlineID:     false,
+		disabledID:    true,
+		latestID:      true,
+		unsupportedID: true,
+		failThenOkID:  true,
+	}
+	agentUpgradeOnlineFunc = func(nodeID int) bool { return onlineSet[nodeID] }
+	agentUpgradeAutoEnabledFunc = func() bool { return false }
+
+	var callCount atomic.Int32
+	agentUpgradeCallFunc = func(_ context.Context, nodeID int, _ agentproto.UpgradeAgentRequest, res *agentproto.UpgradeAgentResult) error {
+		n := callCount.Add(1)
+		if n == 1 {
+			return errors.New("temporary download timeout")
+		}
+		res.FromVersion = "2.0.10"
+		res.ToVersion = "2.1.0"
+		res.Restarting = false
+		return nil
+	}
+
+	svc.HandleAgentHello(context.Background(), failThenOkID, "198.51.100.5", 10, agentproto.HelloPayload{AgentVersion: "2.0.10"})
+	time.Sleep(40 * time.Millisecond)
+	if callCount.Load() != 0 {
+		t.Fatalf("auto upgrade ran even when agentAutoUpgrade=false: calls=%d", callCount.Load())
+	}
+
+	batch, err := svc.StartAgentUpgradeBatch(AgentUpgradeBatchRequest{
+		NodeIDs: []int{offlineID, disabledID, latestID, unsupportedID, failThenOkID},
+	})
+	if err != nil {
+		t.Fatalf("manual batch must succeed when auto-upgrade is disabled: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		cur, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && cur.State == AgentUpgradeBatchStateCompleted
+	}, "initial batch completes")
+
+	cur, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+	if err != nil {
+		t.Fatalf("GetAgentUpgradeBatchStatus: %v", err)
+	}
+	if cur.Skipped != 3 || cur.Unsupported != 1 || cur.Failed != 1 || cur.Succeeded != 0 {
+		t.Fatalf("unexpected skip/fail counts: %+v", cur)
+	}
+
+	retryBatch, err := svc.RetryAgentUpgradeBatch(AgentUpgradeBatchRetryRequest{BatchID: batch.BatchID})
+	if err != nil {
+		t.Fatalf("RetryAgentUpgradeBatch: %v", err)
+	}
+	if retryBatch.Total != 1 || retryBatch.Items[0].NodeID != failThenOkID {
+		t.Fatalf("retry batch should only contain failed node %d, got %+v", failThenOkID, retryBatch)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		next, err := svc.GetAgentUpgradeBatchStatus(retryBatch.BatchID)
+		return err == nil && next.State == AgentUpgradeBatchStateCompleted && next.Succeeded == 1
+	}, "retry batch succeeds")
+}
+
+func TestAgentUpgradeReconcileMasterRestartAndBoundedHistory(t *testing.T) {
+	resetAgentUpgradeTestEnv(t)
+	stubMasterAgentTag(t, "v2.1.0", true)
+	agentUpgradeStaleAfter = 5 * time.Minute
+
+	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.CloseDB() })
+
+	svc := &NodeService{}
+	staleID := createTestAgentNode(t, svc, "stale-node", "2.0.10", true)
+	recentID := createTestAgentNode(t, svc, "recent-node", "2.0.10", true)
+
+	staleTime := time.Now().Add(-15 * time.Minute).Unix()
+	if err := database.GetDB().Model(model.Node{}).Where("id = ?", staleID).Updates(map[string]any{
+		"agent_upgrade_state":  AgentUpgradeStateVerifying,
+		"agent_upgrade_target": "2.1.0",
+		"agent_upgrade_at":     staleTime,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc.setAgentUpgradeState(recentID, AgentUpgradeStateRestarting, "2.1.0", "")
+
+	svc.ReconcileStaleAgentUpgrades()
+
+	staleNode, err := svc.GetById(staleID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staleNode.AgentUpgradeState != AgentUpgradeStateFailed || staleNode.AgentUpgradeError == "" {
+		t.Fatalf("stale node after master restart should be marked failed, got %q / %q", staleNode.AgentUpgradeState, staleNode.AgentUpgradeError)
+	}
+	recentNode, err := svc.GetById(recentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recentNode.AgentUpgradeState != AgentUpgradeStateRestarting {
+		t.Fatalf("recent restarting node should remain restarting until hello, got %q", recentNode.AgentUpgradeState)
+	}
+
+	agentUpgradeOnlineFunc = func(int) bool { return false }
+	for range maxStoredUpgradeBatches + 6 {
+		if _, err := svc.StartAgentUpgradeBatch(AgentUpgradeBatchRequest{NodeIDs: []int{staleID}}); err != nil {
+			t.Fatalf("StartAgentUpgradeBatch: %v", err)
+		}
+	}
+	sharedAgentUpgradeCoord.mu.Lock()
+	stored := len(sharedAgentUpgradeCoord.batches)
+	sharedAgentUpgradeCoord.mu.Unlock()
+	if stored > maxStoredUpgradeBatches {
+		t.Fatalf("stored batch count = %d, exceeds bound %d", stored, maxStoredUpgradeBatches)
 	}
 }
