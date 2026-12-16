@@ -10,9 +10,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/config"
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/session"
+	"github.com/whjacksonli/xmb/v2/internal/config"
+	"github.com/whjacksonli/xmb/v2/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/web/session"
 )
 
 var distFS fs.FS

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/agentproto"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 )
 
 func TestBuildSingleProbeConfigOverridesTagAndInjectsDirect(t *testing.T) {

@@ -8,8 +8,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/op/go-logging"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/database"
+	xuilogger "github.com/whjacksonli/xmb/v2/internal/logger"
 )
 
 func newHostTestDB(t *testing.T) {

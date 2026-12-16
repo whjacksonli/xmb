@@ -13,18 +13,18 @@ import (
 
 	"gorm.io/gorm"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
-	"github.com/mhsanaei/3x-ui/v3/internal/config"
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/realityscan"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/netpolicy"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/agenthub"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
-	"github.com/mhsanaei/3x-ui/v3/internal/xrayprobe"
+	"github.com/whjacksonli/xmb/v2/internal/agentproto"
+	"github.com/whjacksonli/xmb/v2/internal/config"
+	"github.com/whjacksonli/xmb/v2/internal/database"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/realityscan"
+	"github.com/whjacksonli/xmb/v2/internal/util/common"
+	"github.com/whjacksonli/xmb/v2/internal/util/json_util"
+	"github.com/whjacksonli/xmb/v2/internal/util/netpolicy"
+	"github.com/whjacksonli/xmb/v2/internal/web/agenthub"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/xrayprobe"
 )
 
 const (

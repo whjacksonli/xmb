@@ -13,10 +13,10 @@ import (
 	"github.com/op/go-logging"
 	"gorm.io/gorm"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/config"
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/config"
+	"github.com/whjacksonli/xmb/v2/internal/database"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	xuilogger "github.com/whjacksonli/xmb/v2/internal/logger"
 )
 
 // setupScaleJobDB mirrors the service package's scale gating: Postgres via

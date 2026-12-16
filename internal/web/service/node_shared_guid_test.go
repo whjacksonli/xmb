@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/database"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
 )
 
 // Cloned node servers ship an identical panelGuid in their copied settings, and

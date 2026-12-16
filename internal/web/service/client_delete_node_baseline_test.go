@@ -3,7 +3,7 @@ package service
 import (
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
 )
 
 func TestClientDelete_CleansNodeBaselines(t *testing.T) {

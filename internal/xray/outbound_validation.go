@@ -14,7 +14,7 @@ import (
 	"github.com/xtls/xray-core/proxy/wireguard"
 	"github.com/xtls/xray-core/transport/internet/splithttp"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/whjacksonli/xmb/v2/internal/util/common"
 )
 
 // validateXhttpDownloadSettings refuses what conf.Build() lets through but the core's XHTTP

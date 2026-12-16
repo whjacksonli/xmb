@@ -5,9 +5,9 @@ import (
 	"os"
 	"testing"
 
-	xuilogger "github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	xuilogger "github.com/whjacksonli/xmb/v2/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/util/json_util"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 
 	"github.com/op/go-logging"
 )

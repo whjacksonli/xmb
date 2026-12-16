@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 )
 
 // fakeXrayCore handles only the command lines the panel uses to run a core. It exits 99

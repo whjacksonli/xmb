@@ -6,9 +6,9 @@ import (
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/service/outbound"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/web/service/outbound"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 )
 
 func (s *InboundService) AddXrayTrafficBatch(batchID string, traffics []*xray.Traffic, clients []*xray.ClientTraffic) (bool, bool, error) {

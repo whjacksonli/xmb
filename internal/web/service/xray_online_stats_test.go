@@ -15,7 +15,7 @@ import (
 	statsService "github.com/xtls/xray-core/app/stats/command"
 	"google.golang.org/grpc"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 )
 
 type blockingOnlineStatsServer struct {

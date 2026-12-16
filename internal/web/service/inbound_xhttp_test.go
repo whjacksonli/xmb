@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
 )
 
 func TestValidateXhttpDownload(t *testing.T) {

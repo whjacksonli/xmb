@@ -19,11 +19,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/config"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/crypto"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/random"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/config"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/util/crypto"
+	"github.com/whjacksonli/xmb/v2/internal/util/random"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"

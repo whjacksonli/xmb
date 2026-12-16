@@ -6,8 +6,8 @@ import (
 
 	"github.com/xtls/xray-core/infra/conf"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/database"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
 )
 
 // legacyXdnsStream carries the 26.9.30 xdns objects, whose "name" and typed resolvers

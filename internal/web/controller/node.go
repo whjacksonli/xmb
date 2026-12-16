@@ -9,9 +9,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/web/agenthub"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/runtime"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/whjacksonli/xmb/v2/internal/web/agenthub"
+	"github.com/whjacksonli/xmb/v2/internal/web/runtime"
+	"github.com/whjacksonli/xmb/v2/internal/web/service"
 )
 
 type NodeController struct {

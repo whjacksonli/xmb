@@ -13,9 +13,9 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/agentproto"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/logger"
 )
 
 const (

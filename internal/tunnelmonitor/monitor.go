@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/netproxy"
+	"github.com/whjacksonli/xmb/v2/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/util/netproxy"
 )
 
 const (

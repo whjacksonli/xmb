@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/util/netpolicy"
+	"github.com/whjacksonli/xmb/v2/internal/util/netpolicy"
 )
 
 // xrayCheckTimeout bounds `run -test`, which loads the config and its geo files but opens

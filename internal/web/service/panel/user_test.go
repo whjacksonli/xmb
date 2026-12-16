@@ -7,7 +7,7 @@ import (
 
 	"github.com/xlzd/gotp"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
+	"github.com/whjacksonli/xmb/v2/internal/database"
 )
 
 func TestCheckUserTwoFactorSecretForms(t *testing.T) {

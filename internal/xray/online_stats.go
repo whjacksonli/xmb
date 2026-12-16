@@ -4,7 +4,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/logger"
 )
 
 /* The freshness window is shorter than the five-second traffic interval. */

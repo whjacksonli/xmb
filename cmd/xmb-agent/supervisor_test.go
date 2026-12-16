@@ -10,10 +10,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
-	"github.com/mhsanaei/3x-ui/v3/internal/nftfw"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/agentproto"
+	"github.com/whjacksonli/xmb/v2/internal/nftfw"
+	"github.com/whjacksonli/xmb/v2/internal/util/json_util"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 )
 
 func TestExtractSHA256FromDgst(t *testing.T) {

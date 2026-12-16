@@ -8,10 +8,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database"
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/agenthub"
-	"github.com/mhsanaei/3x-ui/v3/internal/web/service"
+	"github.com/whjacksonli/xmb/v2/internal/database"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/web/agenthub"
+	"github.com/whjacksonli/xmb/v2/internal/web/service"
 )
 
 func initCloudflareTestDB(t *testing.T, trustCF bool) {

@@ -12,7 +12,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
+	"github.com/whjacksonli/xmb/v2/internal/agentproto"
 )
 
 func TestLoadAgentConfigFallbacks(t *testing.T) {

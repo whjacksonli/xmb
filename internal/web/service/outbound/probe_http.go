@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/config"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/json_util"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/netpolicy"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/config"
+	"github.com/whjacksonli/xmb/v2/internal/util/json_util"
+	"github.com/whjacksonli/xmb/v2/internal/util/netpolicy"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 )
 
 // HTTP-mode probing works by spinning up ONE temporary xray instance per

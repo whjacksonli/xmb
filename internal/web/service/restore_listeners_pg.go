@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/database/model"
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/util/common"
 )
 
 var pgCopyHeaderPattern = regexp.MustCompile(`^COPY (?:"?[^".\s]+"?\.)?"?([^".\s(]+)"? \((.*)\) FROM stdin;$`)

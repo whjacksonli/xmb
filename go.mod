@@ -1,4 +1,4 @@
-module github.com/mhsanaei/3x-ui/v3
+module github.com/whjacksonli/xmb/v2
 
 go 1.27.4
 

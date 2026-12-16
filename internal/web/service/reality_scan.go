@@ -1,6 +1,6 @@
 package service
 
-import "github.com/mhsanaei/3x-ui/v3/internal/realityscan"
+import "github.com/whjacksonli/xmb/v2/internal/realityscan"
 
 func (s *ServerService) ScanRealityTarget(target string) (*realityscan.RealityScanResult, error) {
 	return realityscan.ScanTarget(target)

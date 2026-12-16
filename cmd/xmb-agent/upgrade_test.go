@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/agentproto"
+	"github.com/whjacksonli/xmb/v2/internal/agentproto"
 )
 
 func buildAgentArchiveWithEntry(t *testing.T, entryName string, script string) []byte {

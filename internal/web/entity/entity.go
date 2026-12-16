@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/util/common"
+	"github.com/whjacksonli/xmb/v2/internal/util/common"
 )
 
 type Msg struct {

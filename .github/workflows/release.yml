@@ -57,7 +57,7 @@ jobs:
           export CGO_ENABLED=1 GOOS=linux GOARCH=amd64
           LDFLAGS="-w -s -linkmode external -extldflags '-static'"
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            LDFLAGS="$LDFLAGS -X github.com/mhsanaei/3x-ui/v3/internal/config.buildCommit=${GITHUB_SHA::8} -X github.com/mhsanaei/3x-ui/v3/internal/config.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            LDFLAGS="$LDFLAGS -X github.com/whjacksonli/xmb/v2/internal/config.buildCommit=${GITHUB_SHA::8} -X github.com/whjacksonli/xmb/v2/internal/config.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           fi
           mkdir -p xmb/bin
           go build -ldflags "$LDFLAGS" -o xmb/xmb main.go
@@ -87,7 +87,7 @@ jobs:
           set -euo pipefail
           AGENT_LDFLAGS="-w -s"
           if [[ "$GITHUB_REF" != refs/tags/* ]]; then
-            AGENT_LDFLAGS="$AGENT_LDFLAGS -X github.com/mhsanaei/3x-ui/v3/internal/config.buildCommit=${GITHUB_SHA::8} -X github.com/mhsanaei/3x-ui/v3/internal/config.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            AGENT_LDFLAGS="$AGENT_LDFLAGS -X github.com/whjacksonli/xmb/v2/internal/config.buildCommit=${GITHUB_SHA::8} -X github.com/whjacksonli/xmb/v2/internal/config.buildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           fi
           mkdir -p xmb-agent/bin
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$AGENT_LDFLAGS" -o xmb-agent/xmb-agent ./cmd/xmb-agent

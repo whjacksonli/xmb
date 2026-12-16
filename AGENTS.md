@@ -27,7 +27,7 @@
 - **需求变更**：新需求或改变已确认的决策时，先更新 `design/v2/PLAN.md` 的决策记录，再动代码。
 
 ## 3. 技术栈
-- **后端**：Go 1.27.4（`module github.com/mhsanaei/3x-ui/v3`）、Gin、GORM。Xray-core 作为子进程由 `internal/xray/process.go` 管理，并引用 `github.com/xtls/xray-core` 的配置类型和 gRPC stats/handler/router API。
+- **后端**：Go 1.27.4（`module github.com/whjacksonli/xmb/v2`）、Gin、GORM。Xray-core 作为子进程由 `internal/xray/process.go` 管理，并引用 `github.com/xtls/xray-core` 的配置类型和 gRPC stats/handler/router API。
 - **集群**：单主控面板 + 多个 `xmb-agent`（`cmd/xmb-agent/`）。Agent 通过 WSS 主动外连主控的 HTTPS 端口；协议定义在 `internal/agentproto/`，主控侧在 `internal/web/agenthub/` 和 `internal/web/runtime/agent.go`。
 - **存储**：默认 SQLite（Linux 上是 `/etc/xmb/xmb.db`），可选 PostgreSQL（`XUI_DB_TYPE` / `XUI_DB_DSN`）。CGo SQLite 驱动需要 C 编译器，面板二进制不能用 `CGO_ENABLED=0` 构建。
 - **前端 v2**：React 19 + Vite + TypeScript + **Tailwind CSS v4 + shadcn/ui（Radix）** + React Flow（`@xyflow/react`）+ Recharts + TanStack Query + react-hook-form + Zod。构建产物输出到 `internal/web/dist/`（gitignored），通过 `embed.FS` 嵌入。详细约定见 [frontend/AGENTS.md](./frontend/AGENTS.md)。

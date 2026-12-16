@@ -8,9 +8,9 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/mhsanaei/3x-ui/v3/internal/nftfw"
-	"github.com/mhsanaei/3x-ui/v3/internal/realityscan"
-	"github.com/mhsanaei/3x-ui/v3/internal/xray"
+	"github.com/whjacksonli/xmb/v2/internal/nftfw"
+	"github.com/whjacksonli/xmb/v2/internal/realityscan"
+	"github.com/whjacksonli/xmb/v2/internal/xray"
 )
 
 const (
