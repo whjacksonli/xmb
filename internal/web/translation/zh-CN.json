@@ -1,5 +1,6 @@
 {
   "fail": "失败",
+  "get": "获取",
   "getVersion": "获取版本",
   "pages": {
     "inbounds": {
@@ -23,6 +24,17 @@
         "trafficGetError": "获取流量数据时出错",
         "updateSuccess": "更新成功"
       }
+    },
+    "index": {
+      "geofileUpdatePopover": "地理文件更新成功",
+      "getConfigError": "检索配置文件时出错",
+      "getDatabaseError": "检索数据库时出错",
+      "importDatabaseError": "导入数据库时出错",
+      "importDatabaseSuccess": "数据库导入成功",
+      "panelUpdateStartedPopover": "已开始更新面板",
+      "readDatabaseError": "读取数据库时出错",
+      "updateChannelChanged": "更新通道已切换",
+      "xraySwitchVersionPopover": "Xray 更新成功"
     },
     "login": {
       "loginAgain": "登录时效已过，请重新登录",
