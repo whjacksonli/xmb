@@ -112,6 +112,7 @@ type agentUpgradeTrack struct {
 	target       string
 	phase        string
 	verifyGen    uint64
+	pendingHello *agentproto.HelloPayload
 	confirmTimer *time.Timer
 	stableTimer  *time.Timer
 }
@@ -571,11 +572,73 @@ func (c *agentUpgradeCoordinator) enqueueAuto(s *NodeService, nodeID int, target
 	return true
 }
 
+func (c *agentUpgradeCoordinator) applyPendingHelloLocked(s *NodeService, tr *agentUpgradeTrack, pending agentproto.HelloPayload) (string, string, string, bool) {
+	nodeID := tr.nodeID
+	runSeq := tr.runSeq
+	target := tr.target
+	if pending.UpgradeError != "" {
+		if tr.confirmTimer != nil {
+			tr.confirmTimer.Stop()
+			tr.confirmTimer = nil
+		}
+		if tr.stableTimer != nil {
+			tr.stableTimer.Stop()
+			tr.stableTimer = nil
+		}
+		batchID := tr.batchID
+		delete(c.active, nodeID)
+		c.updateBatchItemLocked(batchID, nodeID, AgentUpgradeItemFailed, pending.UpgradeError, true)
+		c.pruneBatchesLocked()
+		c.dispatchNextLocked(s)
+		return AgentUpgradeStateFailed, target, pending.UpgradeError, true
+	}
+	if agentVersionMatchesTag(pending.AgentVersion, target) {
+		tr.phase = AgentUpgradeStateRestarting
+		if tr.confirmTimer != nil {
+			tr.confirmTimer.Stop()
+		}
+		timeout := agentUpgradeConfirmTimeout
+		tr.confirmTimer = time.AfterFunc(timeout, func() {
+			c.onConfirmTimeout(s, nodeID, runSeq)
+		})
+		if agentUpgradeOnlineFunc(nodeID) {
+			if tr.stableTimer != nil {
+				tr.stableTimer.Stop()
+			}
+			tr.phase = AgentUpgradeStateVerifying
+			tr.verifyGen++
+			gen := tr.verifyGen
+			window := agentUpgradeStableWindow
+			tr.stableTimer = time.AfterFunc(window, func() {
+				c.onStableConfirmed(s, nodeID, runSeq, gen)
+			})
+			c.updateBatchItemLocked(tr.batchID, nodeID, AgentUpgradeItemVerifying, "", false)
+			return AgentUpgradeStateVerifying, target, "", true
+		}
+		c.updateBatchItemLocked(tr.batchID, nodeID, AgentUpgradeItemRestarting, "", false)
+		return AgentUpgradeStateRestarting, target, "", false
+	}
+	return "", "", "", false
+}
+
 func (c *agentUpgradeCoordinator) armRestarting(s *NodeService, nodeID int, runSeq uint64) {
 	c.mu.Lock()
 	tr, ok := c.active[nodeID]
 	if !ok || tr.runSeq != runSeq {
 		c.mu.Unlock()
+		return
+	}
+	pending := tr.pendingHello
+	tr.pendingHello = nil
+	if pending != nil {
+		dbState, dbTarget, dbErr, broadcast := c.applyPendingHelloLocked(s, tr, *pending)
+		c.mu.Unlock()
+		if dbState != "" {
+			s.setAgentUpgradeState(nodeID, dbState, dbTarget, dbErr)
+		}
+		if broadcast {
+			s.BroadcastNodesIfConnected()
+		}
 		return
 	}
 	tr.phase = AgentUpgradeStateRestarting
@@ -588,6 +651,30 @@ func (c *agentUpgradeCoordinator) armRestarting(s *NodeService, nodeID int, runS
 	})
 	c.updateBatchItemLocked(tr.batchID, nodeID, AgentUpgradeItemRestarting, "", false)
 	c.mu.Unlock()
+}
+
+func (c *agentUpgradeCoordinator) handlePendingHelloOnRPCError(s *NodeService, nodeID int, runSeq uint64) (bool, error) {
+	c.mu.Lock()
+	tr, ok := c.active[nodeID]
+	if !ok || tr.runSeq != runSeq || tr.pendingHello == nil {
+		c.mu.Unlock()
+		return false, nil
+	}
+	pending := *tr.pendingHello
+	tr.pendingHello = nil
+	dbState, dbTarget, dbErr, broadcast := c.applyPendingHelloLocked(s, tr, pending)
+	c.mu.Unlock()
+	if dbState == "" {
+		return false, nil
+	}
+	s.setAgentUpgradeState(nodeID, dbState, dbTarget, dbErr)
+	if broadcast {
+		s.BroadcastNodesIfConnected()
+	}
+	if pending.UpgradeError != "" {
+		return true, common.NewError(pending.UpgradeError)
+	}
+	return true, nil
 }
 
 func (c *agentUpgradeCoordinator) finishTrack(s *NodeService, nodeID int, runSeq uint64, itemStatus, reason string, rolledBack bool) bool {
@@ -668,7 +755,19 @@ func (c *agentUpgradeCoordinator) onStableConfirmed(s *NodeService, nodeID int, 
 func (c *agentUpgradeCoordinator) onAgentHello(s *NodeService, nodeID int, hello agentproto.HelloPayload) bool {
 	c.mu.Lock()
 	tr, ok := c.active[nodeID]
-	if !ok || (tr.phase != AgentUpgradeStateRestarting && tr.phase != AgentUpgradeStateVerifying) {
+	if !ok {
+		c.mu.Unlock()
+		return false
+	}
+	if tr.phase == AgentUpgradeStateUpgrading {
+		if hello.UpgradeError != "" || agentVersionMatchesTag(hello.AgentVersion, tr.target) {
+			cp := hello
+			tr.pendingHello = &cp
+		}
+		c.mu.Unlock()
+		return true
+	}
+	if tr.phase != AgentUpgradeStateRestarting && tr.phase != AgentUpgradeStateVerifying {
 		c.mu.Unlock()
 		return false
 	}
@@ -711,7 +810,18 @@ func (c *agentUpgradeCoordinator) onAgentHello(s *NodeService, nodeID int, hello
 func (c *agentUpgradeCoordinator) onAgentOffline(s *NodeService, nodeID int) {
 	c.mu.Lock()
 	tr, ok := c.active[nodeID]
-	if !ok || tr.phase != AgentUpgradeStateVerifying {
+	if !ok {
+		c.mu.Unlock()
+		return
+	}
+	if tr.phase == AgentUpgradeStateUpgrading {
+		if tr.pendingHello != nil && tr.pendingHello.UpgradeError == "" {
+			tr.pendingHello = nil
+		}
+		c.mu.Unlock()
+		return
+	}
+	if tr.phase != AgentUpgradeStateVerifying {
 		c.mu.Unlock()
 		return
 	}
@@ -783,8 +893,10 @@ func (c *agentUpgradeCoordinator) runAsyncTrack(s *NodeService, tr *agentUpgrade
 		s.setAgentUpgradeState(nodeID, AgentUpgradeStateUnsupported, tr.target, agentUpgradeUnsupportedMsg)
 		c.finishTrack(s, nodeID, runSeq, AgentUpgradeItemUnsupported, agentUpgradeUnsupportedMsg, false)
 	case callErr != nil:
-		s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, tr.target, callErr.Error())
-		c.finishTrack(s, nodeID, runSeq, AgentUpgradeItemFailed, callErr.Error(), false)
+		if handled, _ := c.handlePendingHelloOnRPCError(s, nodeID, runSeq); !handled {
+			s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, tr.target, callErr.Error())
+			c.finishTrack(s, nodeID, runSeq, AgentUpgradeItemFailed, callErr.Error(), false)
+		}
 	case res.Restarting:
 		s.setAgentUpgradeState(nodeID, AgentUpgradeStateRestarting, tr.target, "")
 		c.armRestarting(s, nodeID, runSeq)
@@ -873,8 +985,12 @@ func (s *NodeService) UpgradeAgent(ctx context.Context, nodeID int) (*model.Node
 			sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemUnsupported, agentUpgradeUnsupportedMsg, false)
 			callErr = common.NewError(agentUpgradeUnsupportedMsg)
 		case callErr != nil:
-			s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, target, callErr.Error())
-			sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemFailed, callErr.Error(), false)
+			if handled, rollbackErr := sharedAgentUpgradeCoord.handlePendingHelloOnRPCError(s, nodeID, tr.runSeq); handled {
+				callErr = rollbackErr
+			} else {
+				s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, target, callErr.Error())
+				sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemFailed, callErr.Error(), false)
+			}
 		case res.Restarting:
 			s.setAgentUpgradeState(nodeID, AgentUpgradeStateRestarting, target, "")
 			sharedAgentUpgradeCoord.armRestarting(s, nodeID, tr.runSeq)
@@ -1175,6 +1291,9 @@ func (s *NodeService) reconcileAgentUpgradeOnHello(nodeID int, hello agentproto.
 	sharedAgentUpgradeCoord.mu.Lock()
 	tracked := sharedAgentUpgradeCoord.isNodeTrackedLocked(nodeID)
 	sharedAgentUpgradeCoord.mu.Unlock()
+	if tracked {
+		return
+	}
 
 	state := row.AgentUpgradeState
 	switch {
@@ -1187,12 +1306,12 @@ func (s *NodeService) reconcileAgentUpgradeOnHello(nodeID int, hello agentproto.
 	case state == AgentUpgradeStateRestarting || state == AgentUpgradeStateVerifying:
 		s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, row.AgentUpgradeTarget, "Agent 重启后仍为 "+hello.AgentVersion+"，升级未生效")
 		state = AgentUpgradeStateFailed
-	case state == AgentUpgradeStateUpgrading && !tracked && time.Since(time.Unix(row.AgentUpgradeAt, 0)) > agentUpgradeStaleAfter:
+	case state == AgentUpgradeStateUpgrading && time.Since(time.Unix(row.AgentUpgradeAt, 0)) > agentUpgradeStaleAfter:
 		s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, row.AgentUpgradeTarget, "升级超时未完成")
 		state = AgentUpgradeStateFailed
 	}
 
-	if tracked || !row.Enable || !row.IsAgent() {
+	if !row.Enable || !row.IsAgent() {
 		return
 	}
 	target, need := agentAutoUpgradeTarget(hello.AgentVersion)

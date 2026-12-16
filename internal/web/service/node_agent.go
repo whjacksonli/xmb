@@ -206,6 +206,21 @@ type AgentEndpointsBatchResult struct {
 	Items       []AgentEndpointsBatchItem `json:"items"`
 }
 
+func createNodeWithExplicitEnable(db *gorm.DB, n *model.Node, enable bool) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(n).Error; err != nil {
+			return err
+		}
+		if !enable {
+			if err := tx.Model(&model.Node{}).Where("id = ?", n.Id).Update("enable", false).Error; err != nil {
+				return err
+			}
+			n.Enable = false
+		}
+		return nil
+	})
+}
+
 func (s *NodeService) CreateAgentNode(in NodeFormInput, reqHost string, reqTLS bool) (*AgentNodeProvisionResult, error) {
 	enable := true
 	if in.Enable != nil {
@@ -245,7 +260,7 @@ func (s *NodeService) CreateAgentNode(in NodeFormInput, reqHost string, reqTLS b
 		if n.InboundTags == nil {
 			n.InboundTags = []string{}
 		}
-		if err := database.GetDB().Create(n).Error; err != nil {
+		if err := createNodeWithExplicitEnable(database.GetDB(), n, enable); err != nil {
 			return nil, err
 		}
 		s.BroadcastNodesIfConnected()
@@ -295,7 +310,7 @@ func (s *NodeService) CreateAgentNode(in NodeFormInput, reqHost string, reqTLS b
 	if n.InboundTags == nil {
 		n.InboundTags = []string{}
 	}
-	if err := database.GetDB().Create(n).Error; err != nil {
+	if err := createNodeWithExplicitEnable(database.GetDB(), n, enable); err != nil {
 		return nil, err
 	}
 	s.BroadcastNodesIfConnected()

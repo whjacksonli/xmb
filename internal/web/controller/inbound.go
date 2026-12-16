@@ -2,6 +2,7 @@ package controller
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -183,7 +184,7 @@ func (a *InboundController) getInboundOptions(c *gin.Context) {
 func (a *InboundController) getNodeInbounds(c *gin.Context) {
 	nodeID, err := strconv.Atoi(c.Param("nodeId"))
 	if err != nil || nodeID <= 0 {
-		jsonMsg(c, I18nWeb(c, "get"), common.NewError("invalid node id"))
+		jsonMsg(c, I18nWeb(c, "get"), errors.New("invalid node id"))
 		return
 	}
 	user := session.GetLoginUser(c)
