@@ -5,7 +5,65 @@ green='\033[0;32m'
 blue='\033[0;34m'
 yellow='\033[0;33m'
 plain='\033[0m'
-xui_repo="${XUI_REPO:=whjacksonli/xmb}"
+resolve_xmb_env() {
+    local primary="XMB_${1}" legacy="XUI_${1}" default_val="${2:-}" val=""
+    if [[ ${!primary+x} ]]; then
+        val="${!primary}"
+    elif [[ ${!legacy+x} ]]; then
+        val="${!legacy}"
+    fi
+    if [[ -n "$val" ]]; then
+        printf '%s' "$val"
+    else
+        printf '%s' "$default_val"
+    fi
+}
+
+read_env_file_pair() {
+    local file="$1" primary="$2" legacy="$3" val
+    [[ -r "$file" ]] || return 1
+    if val=$(awk -v k="$primary" '
+        {
+            line = $0
+            sub(/^[[:space:]]*(export[[:space:]]+)?/, "", line)
+            if (index(line, k "=") == 1) {
+                val = substr(line, length(k) + 2)
+                found = 1
+            }
+        }
+        END { if (found) print val; else exit 1 }
+    ' "$file"); then
+        printf '%s\n' "$val"
+        return 0
+    fi
+    if val=$(awk -v k="$legacy" '
+        {
+            line = $0
+            sub(/^[[:space:]]*(export[[:space:]]+)?/, "", line)
+            if (index(line, k "=") == 1) {
+                val = substr(line, length(k) + 2)
+                found = 1
+            }
+        }
+        END { if (found) print val; else exit 1 }
+    ' "$file"); then
+        printf '%s\n' "$val"
+        return 0
+    fi
+    return 1
+}
+
+env_file_is_postgres() {
+    local db_type
+    db_type="$(read_env_file_pair "$1" XMB_DB_TYPE XUI_DB_TYPE 2>/dev/null || true)"
+    db_type="$(printf '%s' "$db_type" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+    case "$db_type" in
+        postgres | postgresql | pg) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+xui_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
 xui_raw="https://raw.githubusercontent.com/${xui_repo}"
 
 #Add some basic function here
@@ -86,9 +144,9 @@ os_version=""
 os_version=$(grep "^VERSION_ID" /etc/os-release | cut -d '=' -f2 | tr -d '"' | tr -d '.')
 
 # This fork only supports a native Linux amd64 installation.
-xui_folder="${XUI_MAIN_FOLDER:=/usr/local/xmb}"
-xui_service="${XUI_SERVICE:=/etc/systemd/system}"
-log_folder="${XUI_LOG_FOLDER:=/var/log/xmb}"
+xui_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
+xui_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
+log_folder="$(resolve_xmb_env LOG_FOLDER /var/log/xmb)"
 mkdir -p "${log_folder}"
 iplimit_log_path="${log_folder}/3xipl.log"
 iplimit_banned_log_path="${log_folder}/3xipl-banned.log"
@@ -124,7 +182,7 @@ before_show_menu() {
 }
 
 install() {
-    bash <(curl -Ls "${xui_raw}/main/install.sh")
+    XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash <(curl -Ls "${xui_raw}/main/install.sh")
     if [[ $? == 0 ]]; then
         if [[ $# == 0 ]]; then
             start
@@ -143,7 +201,7 @@ update() {
         fi
         return 0
     fi
-    bash <(curl -Ls "${xui_raw}/main/update.sh")
+    XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash <(curl -Ls "${xui_raw}/main/update.sh")
     if [[ $? == 0 ]]; then
         LOGI "Update is complete, Panel has automatically restarted "
         before_show_menu
@@ -159,9 +217,9 @@ update_dev() {
         fi
         return 0
     fi
-    # XUI_UPDATE_TAG tells update.sh to install the dev-latest pre-release
+    # XMB_UPDATE_TAG / XUI_UPDATE_TAG tells update.sh to install the dev-latest pre-release
     # instead of the latest stable tag.
-    XUI_UPDATE_TAG="dev-latest" bash <(curl -Ls "${xui_raw}/main/update.sh")
+    XMB_UPDATE_TAG="dev-latest" XUI_UPDATE_TAG="dev-latest" XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash <(curl -Ls "${xui_raw}/main/update.sh")
     if [[ $? == 0 ]]; then
         LOGI "Dev update is complete, Panel has automatically restarted "
         before_show_menu
@@ -267,7 +325,7 @@ uninstall() {
     local panel_used_postgres="false"
     local db_env_file
     db_env_file="$(xui_env_file_path)"
-    if [[ -r "$db_env_file" ]] && grep -q '^XUI_DB_TYPE=postgres' "$db_env_file"; then
+    if env_file_is_postgres "$db_env_file"; then
         panel_used_postgres="true"
     fi
 
@@ -367,9 +425,9 @@ check_config() {
 
     local db_env_file
     db_env_file="$(xui_env_file_path)"
-    if [[ -r "$db_env_file" ]] && grep -q '^XUI_DB_TYPE=postgres' "$db_env_file"; then
+    if env_file_is_postgres "$db_env_file"; then
         local dsn
-        dsn="$(grep -E '^XUI_DB_DSN=' "$db_env_file" | head -1 | cut -d= -f2-)"
+        dsn="$(read_env_file_pair "$db_env_file" XMB_DB_DSN XUI_DB_DSN 2>/dev/null || true)"
         local dsn_safe
         dsn_safe="$(echo "$dsn" | sed -E 's|(://[^:/@]+:)[^@]+@|\1****@|')"
         echo -e "${green}Database: PostgreSQL — ${dsn_safe}${plain}"
@@ -1957,13 +2015,21 @@ iplimit_main() {
     esac
 }
 
-read_fail2ban_preference() {
+read_fail2ban_preference_from_file() {
     (
         local envfile
         envfile=$(xui_env_file_path)
-        if [[ -e "$envfile" ]]; then
-            # shellcheck disable=SC1090
-            source "$envfile" || return 1
+        [[ -e "$envfile" ]] || exit 1
+        unset XMB_ENABLE_FAIL2BAN XUI_ENABLE_FAIL2BAN
+        # shellcheck disable=SC1090
+        source "$envfile" || exit 2
+        if [[ ${XMB_ENABLE_FAIL2BAN+x} ]]; then
+            if [[ "$XMB_ENABLE_FAIL2BAN" == "true" ]]; then
+                printf 'true\n'
+            else
+                printf 'false\n'
+            fi
+            exit 0
         fi
         if [[ ${XUI_ENABLE_FAIL2BAN+x} ]]; then
             if [[ "$XUI_ENABLE_FAIL2BAN" == "true" ]]; then
@@ -1971,8 +2037,36 @@ read_fail2ban_preference() {
             else
                 printf 'false\n'
             fi
+            exit 0
         fi
+        exit 1
     )
+}
+
+read_fail2ban_preference() {
+    local persisted status
+    persisted=$(read_fail2ban_preference_from_file)
+    status=$?
+    if [[ $status -eq 0 ]]; then
+        printf '%s\n' "$persisted"
+        return 0
+    fi
+    if [[ $status -eq 2 ]]; then
+        return 1
+    fi
+    if [[ ${XMB_ENABLE_FAIL2BAN+x} ]]; then
+        if [[ "$XMB_ENABLE_FAIL2BAN" == "true" ]]; then
+            printf 'true\n'
+        else
+            printf 'false\n'
+        fi
+    elif [[ ${XUI_ENABLE_FAIL2BAN+x} ]]; then
+        if [[ "$XUI_ENABLE_FAIL2BAN" == "true" ]]; then
+            printf 'true\n'
+        else
+            printf 'false\n'
+        fi
+    fi
 }
 
 persist_fail2ban_preference() {
@@ -1985,12 +2079,12 @@ persist_fail2ban_preference() {
     temp=$(mktemp "${envfile}.XXXXXX") || return 1
     if [[ -e "$envfile" ]] && ! {
         cp -p -- "$envfile" "$temp" &&
-            awk '!/^[[:space:]]*(export[[:space:]]+)?XUI_ENABLE_FAIL2BAN=/' "$envfile" > "$temp"
+            awk '!/^[[:space:]]*(export[[:space:]]+)?(XMB|XUI)_ENABLE_FAIL2BAN=/' "$envfile" > "$temp"
     }; then
         rm -f -- "$temp"
         return 1
     fi
-    if ! printf 'XUI_ENABLE_FAIL2BAN=%s\n' "$choice" >> "$temp" || ! mv -f -- "$temp" "$envfile"; then
+    if ! printf 'XMB_ENABLE_FAIL2BAN=%s\n' "$choice" >> "$temp" || ! mv -f -- "$temp" "$envfile"; then
         rm -f -- "$temp"
         return 1
     fi
@@ -2003,8 +2097,14 @@ iplimit_jail_configured() {
 }
 
 setup_fail2ban_for_lifecycle() {
-    local mode="$1" choice
-    choice=$(read_fail2ban_preference) || return 1
+    local mode="$1" choice persisted=0
+    if choice=$(read_fail2ban_preference_from_file); then
+        persisted=1
+    else
+        local rc=$?
+        [[ $rc -ne 2 ]] || return 1
+        choice=$(read_fail2ban_preference) || return 1
+    fi
     if [[ -z "$choice" ]] && iplimit_jail_configured; then
         # Preserve legacy jails, including later overrides to their enabled state.
         ensure_iplimit_ban_tools
@@ -2019,7 +2119,9 @@ setup_fail2ban_for_lifecycle() {
             fi
         fi
     fi
-    persist_fail2ban_preference "$choice" || return 1
+    if [[ "$persisted" -eq 0 ]]; then
+        persist_fail2ban_preference "$choice" || return 1
+    fi
     if [[ "$choice" == "false" ]]; then
         echo "IP Limit enforcement is opted out."
         return 0
@@ -2029,7 +2131,7 @@ setup_fail2ban_for_lifecycle() {
         fail2ban-client status 3x-ipl > /dev/null 2>&1 || start_iplimit_jail
         return
     fi
-    XUI_ENABLE_FAIL2BAN=true setup_fail2ban_iplimit
+    XMB_ENABLE_FAIL2BAN=true XUI_ENABLE_FAIL2BAN=true setup_fail2ban_iplimit
 }
 
 setup_fail2ban_iplimit() {
@@ -2189,7 +2291,7 @@ apply_iplimit_preference() {
         LOGE "Could not save the IP Limit preference."
         return 1
     }
-    export XUI_ENABLE_FAIL2BAN="$choice"
+    export XMB_ENABLE_FAIL2BAN="$choice" XUI_ENABLE_FAIL2BAN="$choice"
 }
 
 install_iplimit() {
@@ -2510,7 +2612,7 @@ SSH_port_forwarding() {
     esac
 }
 
-# PostgreSQL service management (for panels configured with XUI_DB_TYPE=postgres).
+# PostgreSQL service management (for panels configured with XMB_DB_TYPE=postgres or legacy XUI_DB_TYPE=postgres).
 
 postgresql_installed() {
     command -v pg_lsclusters > /dev/null 2>&1 || command -v psql > /dev/null 2>&1 || command -v postgres > /dev/null 2>&1
@@ -2783,18 +2885,29 @@ pg_upgrade_client() {
     return 0
 }
 
-# Writes XUI_DB_TYPE/XUI_DB_DSN into the service env file, preserving other entries.
+# Writes XMB_DB_TYPE/XMB_DB_DSN into the service env file, preserving other entries.
 pg_write_env() {
-    local dsn="$1" envfile
+    local dsn="$1" envfile temp
     envfile="$(xui_env_file_path)"
     install -d -m 755 "$(dirname "$envfile")"
-    touch "$envfile"
-    sed -i '/^XUI_DB_TYPE=/d; /^XUI_DB_DSN=/d' "$envfile"
+    temp=$(mktemp "${envfile}.XXXXXX") || return 1
+    if [[ -e "$envfile" ]]; then
+        awk '!/^[[:space:]]*(export[[:space:]]+)?(XMB|XUI)_DB_(TYPE|DSN)=/' "$envfile" > "$temp" || {
+            rm -f -- "$temp"
+            return 1
+        }
+    fi
     {
-        echo "XUI_DB_TYPE=postgres"
-        echo "XUI_DB_DSN=${dsn}"
-    } >> "$envfile"
-    chmod 600 "$envfile"
+        echo "XMB_DB_TYPE=postgres"
+        echo "XMB_DB_DSN=${dsn}"
+    } >> "$temp" || {
+        rm -f -- "$temp"
+        return 1
+    }
+    chmod 600 "$temp" && mv -f -- "$temp" "$envfile" || {
+        rm -f -- "$temp"
+        return 1
+    }
 }
 
 pg_install_server_action() {
@@ -2872,7 +2985,7 @@ migrate_to_postgres() {
     fi
 
     pg_write_env "$dsn"
-    LOGI "Wrote database settings to $(xui_env_file_path) (XUI_DB_TYPE=postgres)."
+    LOGI "Wrote database settings to $(xui_env_file_path) (XMB_DB_TYPE=postgres)."
     LOGI "Restarting panel on PostgreSQL..."
     restart 0
     sleep 1

@@ -477,11 +477,15 @@ func (s *Server) start(restartXray bool) (err error) {
 		return err
 	}
 	if envPort, configured, envErr := config.GetPortOverride(); configured {
+		_, portKey, _ := config.LookupEnvWithKey("PORT")
+		if portKey == "" {
+			portKey = "XMB_PORT"
+		}
 		if envErr != nil {
-			logger.Warning("Ignoring invalid XUI_PORT; using configured web port:", port, envErr)
+			logger.Warning("Ignoring invalid "+portKey+"; using configured web port:", port, envErr)
 		} else {
 			port = envPort
-			logger.Info("Using XUI_PORT override for web panel port:", port)
+			logger.Info("Using "+portKey+" override for web panel port:", port)
 		}
 	}
 	listenAddr := net.JoinHostPort(listen, strconv.Itoa(port))

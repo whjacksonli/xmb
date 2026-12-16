@@ -104,8 +104,7 @@ func (s *ServerService) GetFail2banStatus() Fail2banStatus {
 }
 
 func isFail2banEnabled() bool {
-	value, ok := os.LookupEnv("XUI_ENABLE_FAIL2BAN")
-	return !ok || value == "true"
+	return config.IsFail2banEnabled()
 }
 
 func (s *ServerService) isFail2banInstalled() bool {

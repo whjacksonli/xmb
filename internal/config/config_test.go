@@ -1,9 +1,6 @@
 package config
 
-import (
-	"os"
-	"testing"
-)
+import "testing"
 
 func TestGetPanelVersion(t *testing.T) {
 	orig := buildCommit
@@ -50,20 +47,9 @@ func TestGetPortOverride(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			unsetTestEnv(t, "XMB_PORT", "XUI_PORT")
 			if tt.set {
 				t.Setenv("XUI_PORT", tt.value)
-			} else {
-				original, existed := os.LookupEnv("XUI_PORT")
-				if err := os.Unsetenv("XUI_PORT"); err != nil {
-					t.Fatalf("unset XUI_PORT: %v", err)
-				}
-				t.Cleanup(func() {
-					if existed {
-						_ = os.Setenv("XUI_PORT", original)
-					} else {
-						_ = os.Unsetenv("XUI_PORT")
-					}
-				})
 			}
 
 			port, configured, err := GetPortOverride()

@@ -60,7 +60,7 @@ var defaultValueMap = map[string]string{
 	"nodeMtlsClientCertPem":       "",
 	"nodeMtlsClientKeyPem":        "",
 	"nodeMtlsClientCAPem":         "",
-	"webBasePath":                 normalizeBasePath(getEnv("XUI_INIT_WEB_BASE_PATH", "/")),
+	"webBasePath":                 initWebBasePathFromEnv(),
 	"sessionMaxAge":               "360",
 	"trustedProxyCIDRs":           "127.0.0.1/32,::1/128",
 	"pageSize":                    "25",
@@ -208,16 +208,8 @@ func mustString(value string, _ error) string {
 	return value
 }
 
-func getEnv(key, fallback string) string {
-	val, ok := os.LookupEnv(key)
-	if !ok {
-		return fallback
-	}
-	val = strings.TrimSpace(val)
-	if val == "" {
-		return fallback
-	}
-	return val
+func initWebBasePathFromEnv() string {
+	return normalizeBasePath(config.GetenvTrimmedDefault("INIT_WEB_BASE_PATH", "/"))
 }
 
 func (s *SettingService) ResetSettings() error {

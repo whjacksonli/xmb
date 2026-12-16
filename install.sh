@@ -8,9 +8,23 @@ plain='\033[0m'
 
 cur_dir=$(pwd)
 
-xui_folder="${XUI_MAIN_FOLDER:=/usr/local/xmb}"
-xui_service="${XUI_SERVICE:=/etc/systemd/system}"
-xui_repo="${XUI_REPO:=whjacksonli/xmb}"
+resolve_xmb_env() {
+    local primary="XMB_${1}" legacy="XUI_${1}" default_val="${2:-}" val=""
+    if [[ ${!primary+x} ]]; then
+        val="${!primary}"
+    elif [[ ${!legacy+x} ]]; then
+        val="${!legacy}"
+    fi
+    if [[ -n "$val" ]]; then
+        printf '%s' "$val"
+    else
+        printf '%s' "$default_val"
+    fi
+}
+
+xui_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
+xui_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
+xui_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
 xui_github="https://github.com/${xui_repo}"
 xui_raw="https://raw.githubusercontent.com/${xui_repo}"
 
@@ -48,10 +62,10 @@ arch > /dev/null || exit 1
 
 echo "Arch: $(arch)"
 
-# Non-interactive mode: triggered explicitly via XUI_NONINTERACTIVE=1, or
+# Non-interactive mode: triggered explicitly via XMB_NONINTERACTIVE=1 (or legacy XUI_NONINTERACTIVE=1), or
 # implicitly when stdin is not a TTY (e.g. `curl ... | bash`, cloud-init).
 # In this mode every prompt below is replaced by an env var or a sane default.
-if [[ "${XUI_NONINTERACTIVE:-0}" == "1" ]] || [[ ! -t 0 ]]; then
+if [[ "$(resolve_xmb_env NONINTERACTIVE 0)" == "1" ]] || [[ ! -t 0 ]]; then
     NONINTERACTIVE=1
 else
     NONINTERACTIVE=0
@@ -119,7 +133,12 @@ gen_random_string() {
 prompt_or_default() {
     local __var="$1" __prompt="$2" __default="$3" __env="${4:-$1}"
     if [[ "$NONINTERACTIVE" == "1" ]]; then
-        printf -v "$__var" '%s' "${!__env:-$__default}"
+        if [[ "$__env" == XMB_* || "$__env" == XUI_* ]]; then
+            local __suffix="${__env#*_}"
+            printf -v "$__var" '%s' "$(resolve_xmb_env "$__suffix" "$__default")"
+        else
+            printf -v "$__var" '%s' "${!__env:-$__default}"
+        fi
     else
         # shellcheck disable=SC2229
         read -rp "$__prompt" "$__var"
@@ -392,7 +411,7 @@ setup_ip_certificate() {
 
     # Choose port for HTTP-01 listener (default 80, prompt override)
     local WebPort=""
-    prompt_or_default WebPort "Port to use for ACME HTTP-01 listener (default 80): " "80" XUI_ACME_HTTP_PORT
+    prompt_or_default WebPort "Port to use for ACME HTTP-01 listener (default 80): " "80" XMB_ACME_HTTP_PORT
     WebPort="${WebPort:-80}"
     if ! [[ "${WebPort}" =~ ^[0-9]+$ ]] || ((WebPort < 1 || WebPort > 65535)); then
         echo -e "${red}Invalid port provided. Falling back to 80.${plain}"
@@ -434,7 +453,9 @@ setup_ip_certificate() {
     # Issue certificate with shortlived profile
     echo -e "${green}Issuing IP certificate for ${ipv4}...${plain}"
     ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force > /dev/null 2>&1
-    [[ -n "${XUI_ACME_EMAIL:-}" ]] && ~/.acme.sh/acme.sh --register-account -m "${XUI_ACME_EMAIL}" > /dev/null 2>&1
+    local acme_email
+    acme_email="$(resolve_xmb_env ACME_EMAIL)"
+    [[ -n "${acme_email}" ]] && ~/.acme.sh/acme.sh --register-account -m "${acme_email}" > /dev/null 2>&1
 
     ~/.acme.sh/acme.sh --issue \
         ${domain_args} \
@@ -524,9 +545,11 @@ ssl_cert_issue() {
     # get the domain here, and we need to verify it
     local domain=""
     if [[ "$NONINTERACTIVE" == "1" ]]; then
-        domain="${XUI_DOMAIN// /}"
+        local domain_env
+        domain_env="$(resolve_xmb_env DOMAIN)"
+        domain="${domain_env// /}"
         if [[ -z "$domain" ]] || ! is_domain "$domain"; then
-            echo -e "${red}XUI_SSL_MODE=domain requires a valid XUI_DOMAIN (got: '${XUI_DOMAIN:-}').${plain}"
+            echo -e "${red}XMB_SSL_MODE=domain requires a valid XMB_DOMAIN (or XUI_DOMAIN) (got: '${domain_env}').${plain}"
             return 1
         fi
     else
@@ -588,7 +611,7 @@ ssl_cert_issue() {
 
     # get the port number for the standalone server
     local WebPort=80
-    prompt_or_default WebPort "Please choose which port to use (default is 80): " "80" XUI_ACME_HTTP_PORT
+    prompt_or_default WebPort "Please choose which port to use (default is 80): " "80" XMB_ACME_HTTP_PORT
     if [[ -z ${WebPort} ]]; then
         WebPort=80
     elif [[ ! ${WebPort} =~ ^[1-9][0-9]*$ || ${WebPort} -gt 65535 ]]; then
@@ -604,7 +627,9 @@ ssl_cert_issue() {
     if [[ ${cert_exists} -eq 0 ]]; then
         # issue the certificate
         ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force
-        [[ -n "${XUI_ACME_EMAIL:-}" ]] && ~/.acme.sh/acme.sh --register-account -m "${XUI_ACME_EMAIL}" > /dev/null 2>&1
+        local acme_email
+        acme_email="$(resolve_xmb_env ACME_EMAIL)"
+        [[ -n "${acme_email}" ]] && ~/.acme.sh/acme.sh --register-account -m "${acme_email}" > /dev/null 2>&1
         ~/.acme.sh/acme.sh --issue -d ${domain} $(acme_listen_flag) --standalone --httpport ${WebPort} --force
         if [ $? -ne 0 ]; then
             echo -e "${red}Issuing certificate failed, please check logs.${plain}"
@@ -738,12 +763,14 @@ prompt_and_setup_ssl() {
     echo -e "${blue}Note:${plain} Options 1 & 2 require port 80 open. Option 3 requires manual paths."
     echo -e "${blue}Note:${plain} Option 4 serves the panel over plain HTTP — only safe behind nginx/Caddy or an SSH tunnel."
     if [[ "$NONINTERACTIVE" == "1" ]]; then
-        case "${XUI_SSL_MODE:-none}" in
+        local ssl_mode
+        ssl_mode="$(resolve_xmb_env SSL_MODE none)"
+        case "${ssl_mode}" in
             domain) ssl_choice="1" ;;
             ip) ssl_choice="2" ;;
             none | "") ssl_choice="4" ;;
             *)
-                echo -e "${yellow}Unknown XUI_SSL_MODE='${XUI_SSL_MODE}', defaulting to none (HTTP).${plain}"
+                echo -e "${yellow}Unknown XMB_SSL_MODE='${ssl_mode}', defaulting to none (HTTP).${plain}"
                 ssl_choice="4"
                 ;;
         esac
@@ -803,7 +830,7 @@ prompt_and_setup_ssl() {
 
             # Ask for optional IPv6
             local ipv6_addr=""
-            prompt_or_default ipv6_addr "Do you have an IPv6 address to include? (leave empty to skip): " "" XUI_SSL_IPV6
+            prompt_or_default ipv6_addr "Do you have an IPv6 address to include? (leave empty to skip): " "" XMB_SSL_IPV6
             ipv6_addr="${ipv6_addr// /}" # Trim whitespace
 
             # Stop panel if running (port 80 needed)
@@ -967,8 +994,8 @@ config_after_install() {
     if [[ -z "$server_ip" ]]; then
         if [[ "$NONINTERACTIVE" == "1" ]]; then
             # Panel binds 0.0.0.0 regardless; the IP is only used to compose the
-            # displayed access URL. Fall back to XUI_SERVER_IP or leave blank.
-            server_ip="${XUI_SERVER_IP:-}"
+            # displayed access URL. Fall back to XMB_SERVER_IP / XUI_SERVER_IP or leave blank.
+            server_ip="$(resolve_xmb_env SERVER_IP)"
         else
             echo -e "${yellow}Could not auto-detect server IP from any provider.${plain}"
             while [[ -z "$server_ip" ]]; do
@@ -984,9 +1011,13 @@ config_after_install() {
 
     if [[ -z "$existing_webBasePath" ]]; then
         if [[ "$existing_hasDefaultCredential" == "true" ]]; then
-            local config_webBasePath="${XUI_WEB_BASE_PATH:-$(gen_random_string 18)}"
-            local config_username="${XUI_USERNAME:-$(gen_random_string 10)}"
-            local config_password="${XUI_PASSWORD:-$(gen_random_string 10)}"
+            local config_webBasePath config_username config_password
+            config_webBasePath="$(resolve_xmb_env WEB_BASE_PATH)"
+            [[ -n "$config_webBasePath" ]] || config_webBasePath="$(gen_random_string 18)"
+            config_username="$(resolve_xmb_env USERNAME)"
+            [[ -n "$config_username" ]] || config_username="$(gen_random_string 10)"
+            config_password="$(resolve_xmb_env PASSWORD)"
+            [[ -n "$config_password" ]] || config_password="$(gen_random_string 10)"
             local config_port=""
 
             local db_label="SQLite (/etc/xmb/xmb.db)"
@@ -997,11 +1028,12 @@ config_after_install() {
             echo -e "  1) SQLite     (default — recommended for < 500 clients)"
             echo -e "  2) PostgreSQL (recommended for high client counts / many nodes)"
             if [[ "$NONINTERACTIVE" == "1" ]]; then
-                if [[ "${XUI_DB_TYPE:-sqlite}" == "postgres" ]]; then
-                    db_choice="2"
-                else
-                    db_choice="1"
-                fi
+                local db_type_env
+                db_type_env="$(resolve_xmb_env DB_TYPE sqlite | tr '[:upper:]' '[:lower:]')"
+                case "$db_type_env" in
+                    postgres | postgresql | pg) db_choice="2" ;;
+                    *) db_choice="1" ;;
+                esac
             else
                 read -rp "Choose [1]: " db_choice
                 db_choice="${db_choice:-1}"
@@ -1015,8 +1047,10 @@ config_after_install() {
                 local pg_local_installed=0
                 while [[ -z "$xui_dsn" ]]; do
                     if [[ "$NONINTERACTIVE" == "1" ]]; then
-                        if [[ -n "${XUI_DB_DSN:-}" ]]; then
-                            xui_dsn="${XUI_DB_DSN}"
+                        local db_dsn_env
+                        db_dsn_env="$(resolve_xmb_env DB_DSN)"
+                        if [[ -n "${db_dsn_env}" ]]; then
+                            xui_dsn="${db_dsn_env}"
                             db_label="PostgreSQL (external)"
                             break
                         fi
@@ -1035,7 +1069,7 @@ config_after_install() {
                         fi
                         rm -f "${pg_cred_file}"
                         echo -e "${red}PostgreSQL installation failed in non-interactive mode; aborting.${plain}"
-                        echo -e "${yellow}Set XUI_DB_DSN to use an existing server, or XUI_DB_TYPE=sqlite.${plain}"
+                        echo -e "${yellow}Set XMB_DB_DSN (or XUI_DB_DSN) to use an existing server, or XMB_DB_TYPE=sqlite.${plain}"
                         exit 1
                     fi
                     echo ""
@@ -1096,20 +1130,22 @@ config_after_install() {
                     install -d -m 755 "$(dirname "$xui_env_file")"
                     umask 077
                     cat > "$xui_env_file" << EOF
-XUI_DB_TYPE=postgres
-XUI_DB_DSN=${xui_dsn}
+XMB_DB_TYPE=postgres
+XMB_DB_DSN=${xui_dsn}
 EOF
                     chmod 600 "$xui_env_file"
                     umask 022
-                    export XUI_DB_TYPE=postgres
-                    export XUI_DB_DSN="${xui_dsn}"
+                    export XMB_DB_TYPE=postgres
+                    export XMB_DB_DSN="${xui_dsn}"
                     ensure_pg_client || echo -e "${yellow}⚠ Could not install pg_dump/pg_restore. In-panel database backup/restore will be unavailable until you install the postgresql-client package.${plain}"
                 fi
             fi
 
             if [[ "$NONINTERACTIVE" == "1" ]]; then
-                if [[ -n "${XUI_PANEL_PORT:-}" ]]; then
-                    config_port="${XUI_PANEL_PORT}"
+                local panel_port_env
+                panel_port_env="$(resolve_xmb_env PANEL_PORT)"
+                if [[ -n "${panel_port_env}" ]]; then
+                    config_port="${panel_port_env}"
                     echo -e "${yellow}Your Panel Port is: ${config_port}${plain}"
                 else
                     config_port=$(shuf -i 1024-62000 -n 1)
@@ -1221,8 +1257,11 @@ EOF
         fi
     else
         if [[ "$existing_hasDefaultCredential" == "true" ]]; then
-            local config_username="${XUI_USERNAME:-$(gen_random_string 10)}"
-            local config_password="${XUI_PASSWORD:-$(gen_random_string 10)}"
+            local config_username config_password
+            config_username="$(resolve_xmb_env USERNAME)"
+            [[ -n "$config_username" ]] || config_username="$(gen_random_string 10)"
+            config_password="$(resolve_xmb_env PASSWORD)"
+            [[ -n "$config_password" ]] || config_password="$(gen_random_string 10)"
 
             echo -e "${yellow}Default credentials detected. Security update required...${plain}"
             ${xui_folder}/xmb setting -username "${config_username}" -password "${config_password}"
@@ -1233,12 +1272,13 @@ EOF
             echo -e "###############################################"
 
             # Persist a machine-parseable credentials file for cloud-init / MOTD.
-            local config_apiToken
+            local config_apiToken db_type_out
             config_apiToken=$(${xui_folder}/xmb setting -getApiToken true | grep -Eo 'apiToken: .+' | awk '{print $2}')
             : "${SSL_SCHEME:=https}"
             : "${SSL_HOST:=${server_ip}}"
+            db_type_out="$(resolve_xmb_env DB_TYPE sqlite)"
             write_install_result "${config_username}" "${config_password}" "${existing_port}" \
-                "${existing_webBasePath}" "${SSL_SCHEME}" "${SSL_HOST}" "${config_apiToken}" "${XUI_DB_TYPE:-sqlite}"
+                "${existing_webBasePath}" "${SSL_SCHEME}" "${SSL_HOST}" "${config_apiToken}" "${db_type_out}"
         else
             echo -e "${green}Username, Password, and WebBasePath are properly set.${plain}"
         fi
@@ -1438,7 +1478,7 @@ install_xmb() {
             echo "Cannot download the updater; existing installation was left untouched." >&2
             exit 1
         fi
-        XUI_UPDATE_TAG="${1:-}" bash "$updater"
+        XMB_UPDATE_TAG="${1:-}" XUI_UPDATE_TAG="${1:-}" XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash "$updater"
         update_status=$?
         rm -f "$updater"
         return "$update_status"

@@ -10,7 +10,9 @@ const outDir = path.resolve(rootDir, '../internal/web/dist');
 const BACKEND_TARGET = 'http://localhost:2053';
 
 function resolveDBPath() {
-  const envFolder = process.env.XUI_DB_FOLDER;
+  const envFolder = Object.hasOwn(process.env, 'XMB_DB_FOLDER')
+    ? process.env.XMB_DB_FOLDER
+    : process.env.XUI_DB_FOLDER;
   if (envFolder) {
     const abs = path.isAbsolute(envFolder)
       ? envFolder

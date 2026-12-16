@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       scale_sizes:
-        description: "Comma-separated client counts for XUI_SCALE_SIZES"
+        description: "Comma-separated client counts for XMB_SCALE_SIZES"
         required: false
         default: "10000,50000"
         type: string
@@ -36,15 +36,15 @@ jobs:
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Run SQLite scale & regression benchmarks
         env:
-          XUI_SCALE_TEST: "1"
-          XUI_SCALE_SIZES: ${{ inputs.scale_sizes || '10000,50000' }}
+          XMB_SCALE_TEST: "1"
+          XMB_SCALE_SIZES: ${{ inputs.scale_sizes || '10000,50000' }}
         run: |
           set -o pipefail
           go test ./internal/web/service \
             -run 'TestAddTrafficPollScale|TestAllAPIsPostgresScale|TestClientPagingSQL|TestForwardBatchSync|TestForwardChainUnified|TestPanelBroadcastCoalescing|TestAgentDropQueue' \
             -count=1 -v -timeout=30m | tee /tmp/sqlite-scale.log
           {
-            echo "### SQLite Scale Benchmark (\`XUI_SCALE_SIZES=${XUI_SCALE_SIZES}\`)"
+            echo "### SQLite Scale Benchmark (\`XMB_SCALE_SIZES=${XMB_SCALE_SIZES}\`)"
             echo '```text'
             grep -E '(seeded N=|steady=|--- PASS:|PASS)' /tmp/sqlite-scale.log || true
             echo '```'
@@ -78,16 +78,16 @@ jobs:
         run: mkdir -p internal/web/dist && touch internal/web/dist/.gitkeep
       - name: Run PostgreSQL scale & regression benchmarks
         env:
-          XUI_DB_TYPE: postgres
-          XUI_DB_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=xui_scale sslmode=disable"
-          XUI_SCALE_SIZES: ${{ inputs.scale_sizes || '10000,50000' }}
+          XMB_DB_TYPE: postgres
+          XMB_DB_DSN: "host=127.0.0.1 port=5432 user=postgres password=postgres dbname=xui_scale sslmode=disable"
+          XMB_SCALE_SIZES: ${{ inputs.scale_sizes || '10000,50000' }}
         run: |
           set -o pipefail
           go test ./internal/web/service \
             -run 'TestAddTrafficPollScale|TestAllAPIsPostgresScale|TestClientPagingSQL|TestForwardBatchSync|TestForwardChainUnified|TestPanelBroadcastCoalescing|TestAgentDropQueue' \
             -count=1 -v -timeout=30m | tee /tmp/postgres-scale.log
           {
-            echo "### PostgreSQL Scale Benchmark (\`XUI_SCALE_SIZES=${XUI_SCALE_SIZES}\`)"
+            echo "### PostgreSQL Scale Benchmark (\`XMB_SCALE_SIZES=${XMB_SCALE_SIZES}\`)"
             echo '```text'
             grep -E '(seeded N=|steady=|--- PASS:|PASS)' /tmp/postgres-scale.log || true
             echo '```'

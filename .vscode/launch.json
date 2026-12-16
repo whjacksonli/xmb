@@ -10,10 +10,10 @@
       "program": "${workspaceFolder}",
       "cwd": "${workspaceFolder}",
       "env": {
-        "XUI_DEBUG": "true",
-        "XUI_DB_FOLDER": "x-ui",
-        "XUI_LOG_FOLDER": "x-ui",
-        "XUI_BIN_FOLDER": "x-ui"
+        "XMB_DEBUG": "true",
+        "XMB_DB_FOLDER": "x-ui",
+        "XMB_LOG_FOLDER": "x-ui",
+        "XMB_BIN_FOLDER": "x-ui"
       },
       "console": "integratedTerminal"
     },
@@ -25,11 +25,11 @@
       "program": "${workspaceFolder}",
       "cwd": "${workspaceFolder}",
       "env": {
-        "XUI_DEBUG": "true",
-        "XUI_LOG_FOLDER": "x-ui",
-        "XUI_BIN_FOLDER": "x-ui",
-        "XUI_DB_TYPE": "postgres",
-        "XUI_DB_DSN": "postgres://xui:xuipass@127.0.0.1:5432/xui?sslmode=disable",
+        "XMB_DEBUG": "true",
+        "XMB_LOG_FOLDER": "x-ui",
+        "XMB_BIN_FOLDER": "x-ui",
+        "XMB_DB_TYPE": "postgres",
+        "XMB_DB_DSN": "postgres://xui:xuipass@127.0.0.1:5432/xui?sslmode=disable",
         "PATH": "C:\\Program Files\\PostgreSQL\\18\\bin;${env:PATH}"
       },
       "console": "integratedTerminal"

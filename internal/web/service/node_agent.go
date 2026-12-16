@@ -22,6 +22,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/whjacksonli/xmb/v2/internal/agentproto"
+	"github.com/whjacksonli/xmb/v2/internal/config"
 	"github.com/whjacksonli/xmb/v2/internal/database"
 	"github.com/whjacksonli/xmb/v2/internal/database/model"
 	"github.com/whjacksonli/xmb/v2/internal/logger"
@@ -35,24 +36,14 @@ import (
 )
 
 const (
-	defaultAgentInstallRepo = "whjacksonli/xmb"
-	agentInstallScriptURL   = "https://raw.githubusercontent.com/" + defaultAgentInstallRepo + "/main/install-agent.sh"
-	defaultNodeAPIJSON      = `{"tag":"api","services":["HandlerService","LoggerService","StatsService","RoutingService"]}`
-	defaultNodePolicyJSON   = `{"system":{"statsInboundDownlink":true,"statsInboundUplink":true,"statsOutboundDownlink":true,"statsOutboundUplink":true},"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true}}}`
+	defaultNodeAPIJSON    = `{"tag":"api","services":["HandlerService","LoggerService","StatsService","RoutingService"]}`
+	defaultNodePolicyJSON = `{"system":{"statsInboundDownlink":true,"statsInboundUplink":true,"statsOutboundDownlink":true,"statsOutboundUplink":true},"levels":{"0":{"statsUserUplink":true,"statsUserDownlink":true,"statsUserOnline":true}}}`
 )
 
-var (
-	nodeXrayVersionRegex  = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-	agentInstallRepoRegex = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-)
+var nodeXrayVersionRegex = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 
 func resolveAgentInstallScriptURL() string {
-	for _, key := range []string{"XMB_REPO", "XUI_REPO"} {
-		if repo := strings.TrimSpace(os.Getenv(key)); agentInstallRepoRegex.MatchString(repo) {
-			return "https://raw.githubusercontent.com/" + repo + "/main/install-agent.sh"
-		}
-	}
-	return agentInstallScriptURL
+	return "https://raw.githubusercontent.com/" + config.GetRepository() + "/main/install-agent.sh"
 }
 
 type agentLiveTrafficEntry struct {

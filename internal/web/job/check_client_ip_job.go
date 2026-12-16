@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/whjacksonli/xmb/v2/internal/config"
 	"github.com/whjacksonli/xmb/v2/internal/database"
 	"github.com/whjacksonli/xmb/v2/internal/database/model"
 	"github.com/whjacksonli/xmb/v2/internal/logger"
@@ -635,8 +636,7 @@ func (j *CheckClientIpJob) checkFail2BanInstalled() bool {
 }
 
 func isFail2BanEnabled() bool {
-	value, ok := os.LookupEnv("XUI_ENABLE_FAIL2BAN")
-	return !ok || value == "true"
+	return config.IsFail2banEnabled()
 }
 
 func (j *CheckClientIpJob) checkError(e error) {

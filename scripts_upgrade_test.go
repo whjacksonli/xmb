@@ -324,7 +324,7 @@ func TestUpgradeFailuresAndMigrationOrdering(t *testing.T) {
 			}
 			actions := filepath.Join(dir, "actions")
 			update := strings.ReplaceAll(upgradeScriptFunction(t, "update.sh", "update_xmb"), "/usr/bin/xmb", filepath.Join(dir, "cli"))
-			source := upgradeScriptFunction(t, "update.sh", "verify_release_archive") + "\n" + upgradeScriptFunction(t, "update.sh", "config_after_update") + "\n" + upgradeScriptFunction(t, "update.sh", "migrate_legacy_xui") + "\n" + update + `
+			source := upgradeScriptFunction(t, "update.sh", "resolve_xmb_env") + "\n" + upgradeScriptFunction(t, "update.sh", "verify_release_archive") + "\n" + upgradeScriptFunction(t, "update.sh", "config_after_update") + "\n" + upgradeScriptFunction(t, "update.sh", "migrate_legacy_xui") + "\n" + update + `
 _fail() { echo "$*" >&2; exit 2; }
 load_xui_env() { :; }
 setup_fail2ban() { :; }
@@ -454,4 +454,175 @@ migrate_legacy_xui "$TEST_TARGET_FOLDER"
 			}
 		})
 	}
+}
+
+func runCleanUpgradeShell(t *testing.T, source string, env ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command("bash", "-c", source)
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(e, "XMB_") && !strings.HasPrefix(e, "XUI_") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
+	cmd.Env = append(cmd.Env, env...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestScriptEnvCompatibility(t *testing.T) {
+	t.Run("resolve_xmb_env precedence across scripts", func(t *testing.T) {
+		for _, scriptFile := range []string{"install.sh", "update.sh", "xmb.sh"} {
+			fn := upgradeScriptFunction(t, scriptFile, "resolve_xmb_env")
+			for _, tc := range []struct {
+				name string
+				env  []string
+				want string
+			}{
+				{name: "default", want: "whjacksonli/xmb"},
+				{name: "legacy only", env: []string{"XUI_REPO=legacy/fork"}, want: "legacy/fork"},
+				{name: "primary only", env: []string{"XMB_REPO=primary/fork"}, want: "primary/fork"},
+				{name: "conflict primary wins", env: []string{"XMB_REPO=primary/fork", "XUI_REPO=legacy/fork"}, want: "primary/fork"},
+				{name: "empty primary uses default not legacy", env: []string{"XMB_REPO=", "XUI_REPO=legacy/fork"}, want: "whjacksonli/xmb"},
+			} {
+				t.Run(scriptFile+"/"+tc.name, func(t *testing.T) {
+					out, err := runCleanUpgradeShell(t, fn+"\nresolve_xmb_env REPO whjacksonli/xmb\n", tc.env...)
+					if err != nil {
+						t.Fatalf("resolve_xmb_env failed: %s (%v)", out, err)
+					}
+					if out != tc.want {
+						t.Fatalf("got %q, want %q", out, tc.want)
+					}
+				})
+			}
+		}
+	})
+
+	t.Run("install.sh prompt_or_default honors XMB over XUI", func(t *testing.T) {
+		source := upgradeScriptFunction(t, "install.sh", "resolve_xmb_env") + "\n" +
+			upgradeScriptFunction(t, "install.sh", "prompt_or_default") + `
+NONINTERACTIVE=1
+WebPort=""
+prompt_or_default WebPort "prompt: " "80" XMB_ACME_HTTP_PORT
+printf '%s' "$WebPort"
+`
+		for _, tc := range []struct {
+			name string
+			env  []string
+			want string
+		}{
+			{name: "default", want: "80"},
+			{name: "legacy only", env: []string{"XUI_ACME_HTTP_PORT=8080"}, want: "8080"},
+			{name: "primary wins", env: []string{"XMB_ACME_HTTP_PORT=8888", "XUI_ACME_HTTP_PORT=8080"}, want: "8888"},
+			{name: "empty primary falls back to default not legacy", env: []string{"XMB_ACME_HTTP_PORT=", "XUI_ACME_HTTP_PORT=8080"}, want: "80"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				out, err := runCleanUpgradeShell(t, source, tc.env...)
+				if err != nil {
+					t.Fatalf("prompt_or_default failed: %s (%v)", out, err)
+				}
+				if out != tc.want {
+					t.Fatalf("got %q, want %q", out, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("xmb.sh reads legacy and primary postgres env file with precedence", func(t *testing.T) {
+		source := upgradeScriptFunction(t, "xmb.sh", "read_env_file_pair") + "\n" +
+			upgradeScriptFunction(t, "xmb.sh", "env_file_is_postgres") + `
+if env_file_is_postgres "$TEST_ENV_FILE"; then
+    printf 'pg:%s' "$(read_env_file_pair "$TEST_ENV_FILE" XMB_DB_DSN XUI_DB_DSN || true)"
+else
+    printf 'sqlite'
+fi
+`
+		for _, tc := range []struct {
+			name    string
+			content string
+			want    string
+		}{
+			{name: "legacy postgres file", content: "XUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://u:p@127.0.0.1/old?sslmode=disable\n", want: "pg:postgres://u:p@127.0.0.1/old?sslmode=disable"},
+			{name: "primary postgres file", content: "XMB_DB_TYPE=postgres\nXMB_DB_DSN=postgres://u:p@127.0.0.1/new?sslmode=disable\n", want: "pg:postgres://u:p@127.0.0.1/new?sslmode=disable"},
+			{name: "primary sqlite overrides legacy postgres", content: "XUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://u:p@127.0.0.1/old\nXMB_DB_TYPE=sqlite\n", want: "sqlite"},
+			{name: "empty primary DSN overrides legacy DSN", content: "XMB_DB_TYPE=postgres\nXUI_DB_DSN=postgres://u:p@127.0.0.1/old\nXMB_DB_DSN=\n", want: "pg:"},
+			{name: "primary DSN overrides legacy DSN", content: "XUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://old\nXMB_DB_DSN=postgres://new\n", want: "pg:postgres://new"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				envFile := filepath.Join(t.TempDir(), "xmb")
+				if err := os.WriteFile(envFile, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				out, err := runCleanUpgradeShell(t, source, "TEST_ENV_FILE="+envFile)
+				if err != nil {
+					t.Fatalf("env file check failed: %s (%v)", out, err)
+				}
+				if out != tc.want {
+					t.Fatalf("got %q, want %q", out, tc.want)
+				}
+				after, err := os.ReadFile(envFile)
+				if err != nil || string(after) != tc.content {
+					t.Fatalf("reading env file unexpectedly modified it: %q", after)
+				}
+			})
+		}
+	})
+
+	t.Run("xmb.sh pg_write_env writes XMB keys and removes legacy DB keys", func(t *testing.T) {
+		envFile := filepath.Join(t.TempDir(), "xmb")
+		if err := os.WriteFile(envFile, []byte("OTHER_KEY=1\nXUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://old\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		source := upgradeScriptFunction(t, "xmb.sh", "pg_write_env") + `
+xui_env_file_path() { printf '%s\n' "$TEST_ENV_FILE"; }
+pg_write_env "postgres://new@127.0.0.1/xmb?sslmode=disable"
+`
+		out, err := runCleanUpgradeShell(t, source, "TEST_ENV_FILE="+envFile)
+		if err != nil {
+			t.Fatalf("pg_write_env failed: %s (%v)", out, err)
+		}
+		got, err := os.ReadFile(envFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := "OTHER_KEY=1\nXMB_DB_TYPE=postgres\nXMB_DB_DSN=postgres://new@127.0.0.1/xmb?sslmode=disable\n"
+		if string(got) != want {
+			t.Fatalf("pg_write_env wrote:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("update.sh xray preservation flags honor XMB over XUI", func(t *testing.T) {
+		dir := t.TempDir()
+		installed := filepath.Join(dir, "xray-installed")
+		candidate := filepath.Join(dir, "xray-candidate")
+		for _, p := range []string{installed, candidate} {
+			if err := os.WriteFile(p, []byte("#!/bin/sh\necho 'Xray 26.1.1'\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		source := upgradeScriptFunction(t, "update.sh", "resolve_xmb_env") + "\n" +
+			upgradeScriptFunction(t, "update.sh", "_xray_version_of") + "\n" +
+			upgradeScriptFunction(t, "update.sh", "_version_gt") + "\n" +
+			upgradeScriptFunction(t, "update.sh", "_should_preserve_installed_xray") + `
+if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
+_should_preserve_installed_xray "$TEST_INSTALLED" "$TEST_CANDIDATE" "$TEST_BIN_DIR"
+`
+		for _, tc := range []struct {
+			name     string
+			env      []string
+			preserve bool
+		}{
+			{name: "legacy KEEP_XRAY=1", env: []string{"XUI_KEEP_XRAY=1"}, preserve: true},
+			{name: "primary KEEP_XRAY=1", env: []string{"XMB_KEEP_XRAY=1"}, preserve: true},
+			{name: "primary KEEP_XRAY=0 overrides legacy KEEP_XRAY=1", env: []string{"XMB_KEEP_XRAY=0", "XUI_KEEP_XRAY=1"}, preserve: false},
+			{name: "primary FORCE_BUNDLED_XRAY=1 overrides KEEP_XRAY=1", env: []string{"XMB_FORCE_BUNDLED_XRAY=1", "XMB_KEEP_XRAY=1"}, preserve: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				env := append([]string{"TEST_INSTALLED=" + installed, "TEST_CANDIDATE=" + candidate, "TEST_BIN_DIR=" + dir}, tc.env...)
+				out, err := runCleanUpgradeShell(t, source, env...)
+				if (err == nil) != tc.preserve {
+					t.Fatalf("preserve=%v, want %v (out=%q err=%v)", err == nil, tc.preserve, out, err)
+				}
+			})
+		}
+	})
 }

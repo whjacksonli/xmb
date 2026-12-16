@@ -56,7 +56,7 @@ func runWebServer() {
 		logger.Info(line)
 	}
 
-	if os.Getenv("XUI_PPROF") == "true" {
+	if config.IsPprofEnabled() {
 		go func() {
 			logger.Info("pprof profiling server listening on 127.0.0.1:6060")
 			listener, err := netpolicy.ListenTCP(context.Background(), "127.0.0.1:6060")
@@ -103,7 +103,7 @@ func runWebServer() {
 	monitorCfg := tunnelmonitor.ConfigFromEnv()
 	if monitorCfg.Enabled {
 		if monitorCfg.ProxyURL == "" {
-			logger.Warning("Tunnel health monitor enabled without XUI_TUNNEL_HEALTH_PROXY: the probe measures host connectivity, not the xray tunnel, so failures will restart xray without fixing host network issues")
+			logger.Warning("Tunnel health monitor enabled without XMB_TUNNEL_HEALTH_PROXY (or XUI_TUNNEL_HEALTH_PROXY): the probe measures host connectivity, not the xray tunnel, so failures will restart xray without fixing host network issues")
 		}
 
 		monitorCtx, cancel := context.WithCancel(context.Background())

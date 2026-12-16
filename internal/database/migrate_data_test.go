@@ -1,9 +1,9 @@
 package database
 
 import (
-	"os"
 	"testing"
 
+	"github.com/whjacksonli/xmb/v2/internal/config"
 	"github.com/whjacksonli/xmb/v2/internal/database/model"
 
 	"gorm.io/driver/postgres"
@@ -13,9 +13,9 @@ import (
 )
 
 func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
-	dsn := os.Getenv("XUI_TEST_PG_DSN")
+	dsn := config.Getenv("TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("set XUI_TEST_PG_DSN to a reachable Postgres to run this test")
+		t.Skip("set XMB_TEST_PG_DSN (or XUI_TEST_PG_DSN) to a reachable Postgres to run this test")
 	}
 
 	// Seed a SQLite source with the full schema and >500 client_inbounds rows.
@@ -64,9 +64,9 @@ func TestMigrateData_CompositeKeyTableLargerThanBatch(t *testing.T) {
 }
 
 func TestMigrateData_PreservesFalseDefaultedColumns(t *testing.T) {
-	dsn := os.Getenv("XUI_TEST_PG_DSN")
+	dsn := config.Getenv("TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("set XUI_TEST_PG_DSN to a reachable Postgres to run this test")
+		t.Skip("set XMB_TEST_PG_DSN (or XUI_TEST_PG_DSN) to a reachable Postgres to run this test")
 	}
 
 	srcPath := t.TempDir() + "/x-ui.db"
@@ -139,9 +139,9 @@ func TestMigrateData_PreservesFalseDefaultedColumns(t *testing.T) {
 }
 
 func TestMigrateData_FailedCopyLeavesDestinationUntouched(t *testing.T) {
-	dsn := os.Getenv("XUI_TEST_PG_DSN")
+	dsn := config.Getenv("TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("set XUI_TEST_PG_DSN to a reachable Postgres to run this test")
+		t.Skip("set XMB_TEST_PG_DSN (or XUI_TEST_PG_DSN) to a reachable Postgres to run this test")
 	}
 
 	seedSource := func(username string) string {

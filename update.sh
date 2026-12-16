@@ -6,9 +6,23 @@ blue='\033[0;34m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
-xui_folder="${XUI_MAIN_FOLDER:=/usr/local/xmb}"
-xui_service="${XUI_SERVICE:=/etc/systemd/system}"
-xui_repo="${XUI_REPO:=whjacksonli/xmb}"
+resolve_xmb_env() {
+    local primary="XMB_${1}" legacy="XUI_${1}" default_val="${2:-}" val=""
+    if [[ ${!primary+x} ]]; then
+        val="${!primary}"
+    elif [[ ${!legacy+x} ]]; then
+        val="${!legacy}"
+    fi
+    if [[ -n "$val" ]]; then
+        printf '%s' "$val"
+    else
+        printf '%s' "$default_val"
+    fi
+}
+
+xui_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
+xui_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
+xui_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
 xui_github="https://github.com/${xui_repo}"
 xui_raw="https://raw.githubusercontent.com/${xui_repo}"
 xui_stage_dir=""
@@ -18,9 +32,9 @@ _fail() {
     exit 2
 }
 
-xui_update_run_id="${XUI_UPDATE_RUN_ID:-0}"
+xui_update_run_id="$(resolve_xmb_env UPDATE_RUN_ID 0)"
 [[ "${xui_update_run_id}" =~ ^[0-9]+$ ]] || xui_update_run_id="0"
-xui_update_status_file="${XUI_UPDATE_STATUS_FILE:-/etc/xmb/update-status.json}"
+xui_update_status_file="$(resolve_xmb_env UPDATE_STATUS_FILE /etc/xmb/update-status.json)"
 
 _write_update_status() {
     local state="$1" exit_code="$2" status_dir tmp_file target_status="${xui_update_status_file}"
@@ -77,8 +91,9 @@ command -v curl > /dev/null 2>&1 || _fail "curl is required."
 echo "The OS release is: $release (amd64)"
 
 download_release() {
-    local proxy_args=()
-    [[ -z "${XUI_UPDATE_PROXY:-}" ]] || proxy_args=(--proxy "${XUI_UPDATE_PROXY}")
+    local proxy_args=() update_proxy
+    update_proxy="$(resolve_xmb_env UPDATE_PROXY)"
+    [[ -z "$update_proxy" ]] || proxy_args=(--proxy "$update_proxy")
     curl "${proxy_args[@]}" --retry 5 --retry-delay 3 \
         --connect-timeout 15 --max-time 600 "$@"
 }
@@ -144,7 +159,7 @@ base_deps_present() {
 }
 
 install_base() {
-    if [[ "${XUI_FORCE_DEPS:-0}" != "1" ]] && base_deps_present; then
+    if [[ "$(resolve_xmb_env FORCE_DEPS 0)" != "1" ]] && base_deps_present; then
         echo -e "${green}Dependency packages are already present; skipping package refresh.${plain}"
         return 0
     fi
@@ -312,16 +327,16 @@ _should_preserve_installed_xray() {
     local installed="$1" candidate_bin="$2" bin_dir="$3"
     local installed_sha manual_sha manual_ver bundled_sha installed_ver candidate_ver
 
-    if [[ "${XUI_FORCE_BUNDLED_XRAY:-0}" == "1" ]]; then
+    if [[ "$(resolve_xmb_env FORCE_BUNDLED_XRAY 0)" == "1" ]]; then
         return 1
     fi
     if [[ ! -x "$installed" || -L "$installed" ]]; then
         return 1
     fi
 
-    if [[ "${XUI_KEEP_XRAY:-0}" == "1" ]]; then
+    if [[ "$(resolve_xmb_env KEEP_XRAY 0)" == "1" ]]; then
         installed_ver=$(_xray_version_of "$installed" || true)
-        echo "Preserving installed Xray ${installed_ver:-binary} as requested by XUI_KEEP_XRAY=1."
+        echo "Preserving installed Xray ${installed_ver:-binary} as requested by XMB_KEEP_XRAY=1."
         return 0
     fi
 
@@ -330,7 +345,7 @@ _should_preserve_installed_xray() {
         manual_sha=$(awk 'NR == 1 {print $1}' "$bin_dir/xray-manual.sha256" | tr 'A-F' 'a-f')
         manual_ver=$(awk 'NR == 1 {print $2}' "$bin_dir/xray-manual.sha256")
         if [[ "$manual_sha" =~ ^[0-9a-f]{64}$ && "$manual_sha" == "$installed_sha" ]]; then
-            echo "Preserving manually installed Xray ${manual_ver:-binary} (set XUI_FORCE_BUNDLED_XRAY=1 to replace with bundled Xray)."
+            echo "Preserving manually installed Xray ${manual_ver:-binary} (set XMB_FORCE_BUNDLED_XRAY=1 to replace with bundled Xray)."
             return 0
         fi
     fi
@@ -338,7 +353,7 @@ _should_preserve_installed_xray() {
     if [[ -r "$bin_dir/xray-bundled.sha256" ]]; then
         bundled_sha=$(awk 'NR == 1 {print $1}' "$bin_dir/xray-bundled.sha256" | tr 'A-F' 'a-f')
         if [[ "$bundled_sha" =~ ^[0-9a-f]{64}$ && "$bundled_sha" != "$installed_sha" ]]; then
-            echo "Preserving customized Xray binary (set XUI_FORCE_BUNDLED_XRAY=1 to replace with bundled Xray)."
+            echo "Preserving customized Xray binary (set XMB_FORCE_BUNDLED_XRAY=1 to replace with bundled Xray)."
             return 0
         fi
     fi
@@ -346,7 +361,7 @@ _should_preserve_installed_xray() {
     installed_ver=$(_xray_version_of "$installed" || true)
     candidate_ver=$(_xray_version_of "$candidate_bin" || true)
     if [[ -n "$installed_ver" && -n "$candidate_ver" ]] && _version_gt "$installed_ver" "$candidate_ver"; then
-        echo "Preserving newer installed Xray ${installed_ver} over bundled ${candidate_ver} (set XUI_FORCE_BUNDLED_XRAY=1 to replace)."
+        echo "Preserving newer installed Xray ${installed_ver} over bundled ${candidate_ver} (set XMB_FORCE_BUNDLED_XRAY=1 to replace)."
         return 0
     fi
 
@@ -364,10 +379,11 @@ update_xmb() {
     load_xui_env
     if [[ "$legacy_cutover" -eq 0 ]]; then
         [[ "$xui_folder" == /* && "$xui_folder" != "/" && -x "$xui_folder/xmb" ]] ||
-            _fail "A valid installed XUI_MAIN_FOLDER is required."
+            _fail "A valid installed XMB_MAIN_FOLDER (or XUI_MAIN_FOLDER) is required."
     fi
 
-    local tag_version="${XUI_UPDATE_TAG:-}" archive url candidate unit_name
+    local tag_version archive url candidate unit_name
+    tag_version="$(resolve_xmb_env UPDATE_TAG)"
     [[ "$tag_version" != "dev" ]] || tag_version="dev-latest"
     if [[ -z "$tag_version" || "$tag_version" == "latest" ]]; then
         tag_version=$(resolve_latest_stable_tag) || _fail "Cannot resolve the latest stable release."
@@ -407,7 +423,7 @@ update_xmb() {
     if _should_preserve_installed_xray "$existing_bin_dir/xray-linux-amd64" "$candidate/bin/xray-linux-amd64" "$existing_bin_dir"; then
         rm -f -- "$candidate/bin/xray-linux-amd64"
         preserved_xray=1
-        if [[ "${XUI_KEEP_XRAY:-0}" == "1" ]]; then
+        if [[ "$(resolve_xmb_env KEEP_XRAY 0)" == "1" ]]; then
             installed_xray_sha=$(sha256sum "$existing_bin_dir/xray-linux-amd64" | awk '{print $1}' | tr 'A-F' 'a-f')
             installed_xray_ver=$(_xray_version_of "$existing_bin_dir/xray-linux-amd64" || true)
             printf '%s  %s\n' "$installed_xray_sha" "${installed_xray_ver:+v$installed_xray_ver}" > "$candidate/bin/xray-manual.sha256"

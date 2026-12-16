@@ -261,7 +261,11 @@ flowchart LR
 - ✅ **总体原则**：以 `v2.0.10`（`b15a675c`）为基线，分六个阶段推进 XMB 独立化与稳定性重构；严格保留原始来源说明与许可证、业务配置、当前版本号、既有环境变量与数据路径兼容、第三方依赖、数据库结构及 Agent 协议兼容，禁止无界限的泛化全局替换。
 - ✅ **六个阶段划分**：
   1. **阶段 1 · 模块迁移（Go 模块独立化）**：将 `go.mod` 与全部内部 Go 导入（含测试）从 `github.com/mhsanaei/3x-ui/v3` 精确迁移至 `github.com/whjacksonli/xmb/v2`，同步 `.github/workflows/release.yml` 主控与 Agent 的四个 `-X` 链接参数、`.golangci.yml` 的 `goimports` `local-prefixes` 及 `AGENTS.md` 模块信息；不升级第三方依赖，不改业务配置、版本号、旧环境变量、DB 结构与 Agent 协议。
-  2. **阶段 2 · 环境变量兼容**：补齐 `XMB_*` 环境变量体系，并对旧 `XUI_*` 环境变量保持读取兼容与明确优先级，确保既有部署无感升级。
+  2. **阶段 2 · 环境变量兼容**：补齐 `XMB_*` 环境变量体系，并对旧 `XUI_*` 环境变量保持读取兼容与明确优先级，确保既有部署无感升级：
+     - **统一读取优先级与空值/无效值语义**：在 `internal/config` 新增统一环境变量辅助方法（`LookupEnvWithKey` / `LookupEnv` / `Getenv` / `GetenvDefault` / `GetenvTrimmed` / `GetenvTrimmedDefault` / `GetPositiveIntEnv`）及统一业务读取入口（`GetRepository`、`IsPprofEnabled`、`IsFail2banConfigured`、`IsFail2banEnabled` 等）；读取顺序严格为「优先 `XMB_*`（只要已设置即生效，含显式空值或无效值，按原字段语义处理而不静默回退到旧 `XUI_*`，避免错连旧数据库或绕过显式禁用）→ 未设置时回退对应 `XUI_*` → 均未设置时使用原默认值」。保留 Go 原生 `GOGC`/`GOMEMLIMIT` 最高优先级、CLI 参数与 Agent RPC `req.Repo` 显式覆盖语义及 Agent 原生 `XMB_*` 参数。
+     - **统一仓库地址优先级**：主控检查更新/自更新（`PanelService`）与生成 Agent 安装命令（`NodeService`）统一改用 `config.GetRepository()`，消除此前两处 `XUI_REPO`/`XMB_REPO` 优先级相反的不一致，统一按 `XMB_REPO` > `XUI_REPO` > `whjacksonli/xmb` 解析。
+     - **脚本与升级过渡兼容**：`install.sh`、`update.sh`、`xmb.sh` 及 `frontend/vite.config.js` 均采用 `XMB_*` 优先、`XUI_*` 回退；新安装与显式写入（PostgreSQL 环境文件、新持久化的 Fail2ban 偏好）使用 `XMB_*`，升级不重写既有 `/etc/default/xmb` 中的旧 `XUI_*` 条目；主控启动 `update.sh` 与脚本跨脚本调用同时注入 `XMB_*` 与 `XUI_*`，保证新旧脚本过渡互操作。
+     - **非公开变量保留边界**：`/etc/xmb/install-result.env` 的 `XUI_*` 字段属于安装结果文件输出契约（含 `XUI_ACCESS_URL`、`XUI_API_TOKEN` 等非环境变量字段），`window.X_UI_*` 属于前端注入协议字段，`XUI_IN_DOCKER`、`XUI_DB_JOURNAL_MODE` 为无生产读取的废弃项，`XUI_SMOKE_VERSION` 为冒烟脚本局部变量，均不作机械替换或公开 `XMB_*` 迁移。
   3. **阶段 3 · 历史命名清理**：在兼容边界内系统清理代码内部、提示文案与工程配置中遗留的 `3x-ui` / `x-ui` 历史命名，同时保留上游来源声明、许可证及外部兼容契约。
   4. **阶段 4 · 同步订阅稳定性**：增强配置下发同步、状态收敛与订阅生成链路的并发及异常处理稳定性。
   5. **阶段 5 · 升级恢复及分批升级**：强化主控与 Agent 升级前检查、异常恢复与回滚闭环，并引入被控节点分批升级策略，降低集群升级风险。

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -165,7 +166,33 @@ func TestMonitorSuccessResetsFailures(t *testing.T) {
 	}
 }
 
+func unsetMonitorEnv(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		orig, existed := os.LookupEnv(key)
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+		t.Cleanup(func() {
+			if existed {
+				_ = os.Setenv(key, orig)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+}
+
 func TestConfigFromEnvParsesValues(t *testing.T) {
+	unsetMonitorEnv(t,
+		"XMB_TUNNEL_HEALTH_MONITOR", "XUI_TUNNEL_HEALTH_MONITOR",
+		"XMB_TUNNEL_HEALTH_URL", "XUI_TUNNEL_HEALTH_URL",
+		"XMB_TUNNEL_HEALTH_PROXY", "XUI_TUNNEL_HEALTH_PROXY",
+		"XMB_TUNNEL_HEALTH_INTERVAL", "XUI_TUNNEL_HEALTH_INTERVAL",
+		"XMB_TUNNEL_HEALTH_TIMEOUT", "XUI_TUNNEL_HEALTH_TIMEOUT",
+		"XMB_TUNNEL_HEALTH_FAILURES", "XUI_TUNNEL_HEALTH_FAILURES",
+		"XMB_TUNNEL_HEALTH_COOLDOWN", "XUI_TUNNEL_HEALTH_COOLDOWN",
+	)
 	t.Setenv("XUI_TUNNEL_HEALTH_MONITOR", "true")
 	t.Setenv("XUI_TUNNEL_HEALTH_URL", "https://example.com/health")
 	t.Setenv("XUI_TUNNEL_HEALTH_PROXY", "socks5://127.0.0.1:1080")
@@ -203,6 +230,77 @@ func TestConfigFromEnvParsesValues(t *testing.T) {
 	if cfg.Cooldown != 2*time.Minute {
 		t.Fatalf("unexpected cooldown: %s", cfg.Cooldown)
 	}
+}
+
+func TestConfigFromEnvPrecedence(t *testing.T) {
+	allKeys := []string{
+		"XMB_TUNNEL_HEALTH_MONITOR", "XUI_TUNNEL_HEALTH_MONITOR",
+		"XMB_TUNNEL_HEALTH_URL", "XUI_TUNNEL_HEALTH_URL",
+		"XMB_TUNNEL_HEALTH_PROXY", "XUI_TUNNEL_HEALTH_PROXY",
+		"XMB_TUNNEL_HEALTH_INTERVAL", "XUI_TUNNEL_HEALTH_INTERVAL",
+		"XMB_TUNNEL_HEALTH_TIMEOUT", "XUI_TUNNEL_HEALTH_TIMEOUT",
+		"XMB_TUNNEL_HEALTH_FAILURES", "XUI_TUNNEL_HEALTH_FAILURES",
+		"XMB_TUNNEL_HEALTH_COOLDOWN", "XUI_TUNNEL_HEALTH_COOLDOWN",
+	}
+
+	t.Run("defaults when unset", func(t *testing.T) {
+		unsetMonitorEnv(t, allKeys...)
+		cfg := ConfigFromEnv()
+		want := DefaultConfig()
+		if cfg != want {
+			t.Fatalf("ConfigFromEnv = %+v, want %+v", cfg, want)
+		}
+	})
+
+	t.Run("XMB overrides XUI", func(t *testing.T) {
+		unsetMonitorEnv(t, allKeys...)
+		t.Setenv("XUI_TUNNEL_HEALTH_MONITOR", "false")
+		t.Setenv("XUI_TUNNEL_HEALTH_URL", "https://legacy.example/health")
+		t.Setenv("XUI_TUNNEL_HEALTH_PROXY", "socks5://127.0.0.1:1080")
+		t.Setenv("XUI_TUNNEL_HEALTH_INTERVAL", "15s")
+		t.Setenv("XUI_TUNNEL_HEALTH_TIMEOUT", "3s")
+		t.Setenv("XUI_TUNNEL_HEALTH_FAILURES", "4")
+		t.Setenv("XUI_TUNNEL_HEALTH_COOLDOWN", "2m")
+
+		t.Setenv("XMB_TUNNEL_HEALTH_MONITOR", "true")
+		t.Setenv("XMB_TUNNEL_HEALTH_URL", "https://primary.example/health")
+		t.Setenv("XMB_TUNNEL_HEALTH_PROXY", "http://127.0.0.1:8080")
+		t.Setenv("XMB_TUNNEL_HEALTH_INTERVAL", "45s")
+		t.Setenv("XMB_TUNNEL_HEALTH_TIMEOUT", "6s")
+		t.Setenv("XMB_TUNNEL_HEALTH_FAILURES", "7")
+		t.Setenv("XMB_TUNNEL_HEALTH_COOLDOWN", "9m")
+
+		cfg := ConfigFromEnv()
+		if !cfg.Enabled || cfg.URL != "https://primary.example/health" || cfg.ProxyURL != "http://127.0.0.1:8080" ||
+			cfg.Interval != 45*time.Second || cfg.Timeout != 6*time.Second || cfg.FailureThreshold != 7 || cfg.Cooldown != 9*time.Minute {
+			t.Fatalf("XMB override failed: %+v", cfg)
+		}
+	})
+
+	t.Run("explicit empty or invalid XMB uses defaults not XUI", func(t *testing.T) {
+		unsetMonitorEnv(t, allKeys...)
+		t.Setenv("XUI_TUNNEL_HEALTH_MONITOR", "true")
+		t.Setenv("XUI_TUNNEL_HEALTH_URL", "https://legacy.example/health")
+		t.Setenv("XUI_TUNNEL_HEALTH_PROXY", "socks5://127.0.0.1:1080")
+		t.Setenv("XUI_TUNNEL_HEALTH_INTERVAL", "15s")
+		t.Setenv("XUI_TUNNEL_HEALTH_TIMEOUT", "3s")
+		t.Setenv("XUI_TUNNEL_HEALTH_FAILURES", "4")
+		t.Setenv("XUI_TUNNEL_HEALTH_COOLDOWN", "2m")
+
+		t.Setenv("XMB_TUNNEL_HEALTH_MONITOR", "")
+		t.Setenv("XMB_TUNNEL_HEALTH_URL", "")
+		t.Setenv("XMB_TUNNEL_HEALTH_PROXY", "")
+		t.Setenv("XMB_TUNNEL_HEALTH_INTERVAL", "invalid")
+		t.Setenv("XMB_TUNNEL_HEALTH_TIMEOUT", "")
+		t.Setenv("XMB_TUNNEL_HEALTH_FAILURES", "bad")
+		t.Setenv("XMB_TUNNEL_HEALTH_COOLDOWN", "bad")
+
+		cfg := ConfigFromEnv()
+		want := DefaultConfig()
+		if cfg != want {
+			t.Fatalf("explicit empty/invalid XMB leaked XUI values: got %+v, want %+v", cfg, want)
+		}
+	})
 }
 
 func failingClient() *http.Client {

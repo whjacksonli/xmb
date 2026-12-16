@@ -29,7 +29,7 @@
 ## 3. 技术栈
 - **后端**：Go 1.27.4（`module github.com/whjacksonli/xmb/v2`）、Gin、GORM。Xray-core 作为子进程由 `internal/xray/process.go` 管理，并引用 `github.com/xtls/xray-core` 的配置类型和 gRPC stats/handler/router API。
 - **集群**：单主控面板 + 多个 `xmb-agent`（`cmd/xmb-agent/`）。Agent 通过 WSS 主动外连主控的 HTTPS 端口；协议定义在 `internal/agentproto/`，主控侧在 `internal/web/agenthub/` 和 `internal/web/runtime/agent.go`。
-- **存储**：默认 SQLite（Linux 上是 `/etc/xmb/xmb.db`），可选 PostgreSQL（`XUI_DB_TYPE` / `XUI_DB_DSN`）。CGo SQLite 驱动需要 C 编译器，面板二进制不能用 `CGO_ENABLED=0` 构建。
+- **存储**：默认 SQLite（Linux 上是 `/etc/xmb/xmb.db`），可选 PostgreSQL（`XMB_DB_TYPE` / `XMB_DB_DSN`，兼容旧 `XUI_DB_TYPE` / `XUI_DB_DSN`）。CGo SQLite 驱动需要 C 编译器，面板二进制不能用 `CGO_ENABLED=0` 构建。
 - **前端 v2**：React 19 + Vite + TypeScript + **Tailwind CSS v4 + shadcn/ui（Radix）** + React Flow（`@xyflow/react`）+ Recharts + TanStack Query + react-hook-form + Zod。构建产物输出到 `internal/web/dist/`（gitignored），通过 `embed.FS` 嵌入。详细约定见 [frontend/AGENTS.md](./frontend/AGENTS.md)。
 - **v2 已移除 / 待移除**：P1 已移除 MTProto、WireGuard 入站、LDAP、NordVPN、原版 mTLS 多面板节点、Ant Design 前端、en-US 翻译和系统探针指标；旧版 UFW 防火墙（`internal/web/service/firewall/`）将在 P3 切换 nftables 时移除，**不要再给它新增代码**。Xray 出站里的 WireGuard（WARP）保留。
 
@@ -66,7 +66,7 @@ $GO test -c -o /dev/null ./internal/web/service/
 cd frontend && npm run lint && npm run typecheck && npm test && npm run build
 ```
 - `go test -c` 一次只能编译一个包。改了哪些包，就对哪些包逐个执行；只编译不运行。
-- `XUI_DEBUG=true` 时，HTML 来自启动时嵌入的文件，JS/CSS 从磁盘读取。所以 `npm run build` 之后必须重启 `go run .`，否则会白屏，并出现 404。
+- `XMB_DEBUG=true`（兼容旧 `XUI_DEBUG=true`）时，HTML 来自启动时嵌入的文件，JS/CSS 从磁盘读取。所以 `npm run build` 之后必须重启 `go run .`，否则会白屏，并出现 404。
 
 ## 7. 完成标准（推送或开 PR 前）
 1. `npm run gen` 之后，`frontend/src/generated` 的 `git diff` 是干净的。

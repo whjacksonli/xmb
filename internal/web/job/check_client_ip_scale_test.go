@@ -3,7 +3,6 @@ package job
 import (
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,21 +18,19 @@ import (
 	xuilogger "github.com/whjacksonli/xmb/v2/internal/logger"
 )
 
-// setupScaleJobDB mirrors the service package's scale gating: Postgres via
-// XUI_DB_TYPE/XUI_DB_DSN, SQLite via XUI_SCALE_TEST=1, skip otherwise.
 func setupScaleJobDB(t *testing.T) {
 	t.Helper()
 	loggerInitOnce.Do(func() { xuilogger.InitLogger(logging.ERROR) })
-	t.Setenv("XUI_LOG_FOLDER", t.TempDir())
+	t.Setenv("XMB_LOG_FOLDER", t.TempDir())
 
-	if os.Getenv("XUI_DB_TYPE") == "postgres" && strings.TrimSpace(os.Getenv("XUI_DB_DSN")) != "" {
+	if config.GetDBKind() == "postgres" && config.GetDBDSN() != "" {
 		if err := database.InitDB(""); err != nil {
 			t.Fatalf("InitDB(postgres): %v", err)
 		}
 		t.Cleanup(func() { _ = database.CloseDB() })
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("XUI_SCALE_TEST"))) {
+	switch strings.ToLower(config.GetenvTrimmed("SCALE_TEST")) {
 	case "1", "true", "yes":
 		if err := database.InitDB(filepath.Join(t.TempDir(), "scale.db")); err != nil {
 			t.Fatalf("InitDB(sqlite): %v", err)
@@ -41,12 +38,12 @@ func setupScaleJobDB(t *testing.T) {
 		t.Cleanup(func() { _ = database.CloseDB() })
 		return
 	}
-	t.Skip("set XUI_SCALE_TEST=1 (sqlite) or XUI_DB_TYPE=postgres + XUI_DB_DSN (postgres) to run the scale benchmark")
+	t.Skip("set XMB_SCALE_TEST=1 (sqlite) or XMB_DB_TYPE=postgres + XMB_DB_DSN (postgres) to run the scale benchmark")
 }
 
 func scaleJobSizes(t *testing.T, def ...int) []int {
 	t.Helper()
-	raw := strings.TrimSpace(os.Getenv("XUI_SCALE_SIZES"))
+	raw := config.GetenvTrimmed("SCALE_SIZES")
 	if raw == "" {
 		return def
 	}
@@ -58,7 +55,7 @@ func scaleJobSizes(t *testing.T, def ...int) []int {
 		}
 		n, err := strconv.Atoi(part)
 		if err != nil || n <= 0 {
-			t.Fatalf("XUI_SCALE_SIZES: invalid size %q", part)
+			t.Fatalf("XMB_SCALE_SIZES: invalid size %q", part)
 		}
 		out = append(out, n)
 	}

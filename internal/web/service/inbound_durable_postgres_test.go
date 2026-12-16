@@ -1,13 +1,13 @@
 package service
 
 import (
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/op/go-logging"
 	"gorm.io/gorm"
 
+	"github.com/whjacksonli/xmb/v2/internal/config"
 	"github.com/whjacksonli/xmb/v2/internal/database"
 	"github.com/whjacksonli/xmb/v2/internal/database/model"
 	xuilogger "github.com/whjacksonli/xmb/v2/internal/logger"
@@ -15,8 +15,8 @@ import (
 
 func durablePostgresDB(t *testing.T) *gorm.DB {
 	t.Helper()
-	if os.Getenv("XUI_DB_TYPE") != "postgres" || strings.TrimSpace(os.Getenv("XUI_DB_DSN")) == "" {
-		t.Skip("set XUI_DB_TYPE=postgres and XUI_DB_DSN to run commit-failure injection")
+	if config.GetDBKind() != "postgres" || config.GetDBDSN() == "" {
+		t.Skip("set XMB_DB_TYPE=postgres and XMB_DB_DSN (or legacy XUI_*) to run commit-failure injection")
 	}
 	portConflictLoggerOnce.Do(func() { xuilogger.InitLogger(logging.ERROR) })
 	if err := database.InitDB(""); err != nil {

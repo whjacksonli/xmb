@@ -87,52 +87,44 @@ func GetPanelVersion() string {
 	return "dev+" + commit
 }
 
-// GetLogLevel returns the current logging level based on environment variables or defaults to Info.
 func GetLogLevel() LogLevel {
 	if IsDebug() {
 		return Debug
 	}
-	logLevel := os.Getenv("XUI_LOG_LEVEL")
+	logLevel := Getenv("LOG_LEVEL")
 	if logLevel == "" {
 		return Info
 	}
 	return LogLevel(logLevel)
 }
 
-// IsDebug returns true if debug mode is enabled via the XUI_DEBUG environment variable.
 func IsDebug() bool {
-	return os.Getenv("XUI_DEBUG") == "true"
+	return Getenv("DEBUG") == "true"
 }
 
-// IsSkipHSTS returns true if skipping HSTS mode is enabled via the XUI_SKIP_HSTS environment variable.
 func IsSkipHSTS() bool {
-	return os.Getenv("XUI_SKIP_HSTS") == "true"
+	return Getenv("SKIP_HSTS") == "true"
 }
 
 func GetPortOverride() (port int, configured bool, err error) {
-	value, ok := os.LookupEnv("XUI_PORT")
+	value, key, ok := LookupEnvWithKey("PORT")
 	if !ok || strings.TrimSpace(value) == "" {
 		return 0, false, nil
 	}
 
 	port, err = strconv.Atoi(strings.TrimSpace(value))
 	if err != nil {
-		return 0, true, fmt.Errorf("parse XUI_PORT: %w", err)
+		return 0, true, fmt.Errorf("parse %s: %w", key, err)
 	}
 	if port < 1 || port > 65535 {
-		return 0, true, fmt.Errorf("XUI_PORT must be between 1 and 65535")
+		return 0, true, fmt.Errorf("%s must be between 1 and 65535", key)
 	}
 
 	return port, true, nil
 }
 
-// GetBinFolderPath returns the path to the binary folder, defaulting to "bin" if not set via XUI_BIN_FOLDER.
 func GetBinFolderPath() string {
-	binFolderPath := os.Getenv("XUI_BIN_FOLDER")
-	if binFolderPath == "" {
-		binFolderPath = "bin"
-	}
-	return binFolderPath
+	return GetenvDefault("BIN_FOLDER", "bin")
 }
 
 func getBaseDir() string {
@@ -153,8 +145,7 @@ func getBaseDir() string {
 }
 
 func GetDBFolderPath() string {
-	dbFolderPath := os.Getenv("XUI_DB_FOLDER")
-	if dbFolderPath != "" {
+	if dbFolderPath := Getenv("DB_FOLDER"); dbFolderPath != "" {
 		return dbFolderPath
 	}
 	if runtime.GOOS == "windows" {
@@ -176,10 +167,8 @@ func GetUpdateStatusFilePath() string {
 	return filepath.Join(GetDBFolderPath(), "update-status.json")
 }
 
-// GetDBKind returns the configured database backend: "sqlite" (default) or "postgres".
 func GetDBKind() string {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("XUI_DB_TYPE")))
-	switch v {
+	switch strings.ToLower(GetenvTrimmed("DB_TYPE")) {
 	case "postgres", "postgresql", "pg":
 		return "postgres"
 	default:
@@ -187,9 +176,8 @@ func GetDBKind() string {
 	}
 }
 
-// GetDBDSN returns the PostgreSQL DSN from XUI_DB_DSN. Empty for sqlite.
 func GetDBDSN() string {
-	return strings.TrimSpace(os.Getenv("XUI_DB_DSN"))
+	return GetenvTrimmed("DB_DSN")
 }
 
 func GetEnvFilePaths() []string {
@@ -204,8 +192,7 @@ func GetEnvFilePaths() []string {
 }
 
 func GetLogFolder() string {
-	logFolderPath := os.Getenv("XUI_LOG_FOLDER")
-	if logFolderPath != "" {
+	if logFolderPath := Getenv("LOG_FOLDER"); logFolderPath != "" {
 		return logFolderPath
 	}
 	if testing.Testing() {
@@ -242,7 +229,7 @@ func init() {
 	if runtime.GOOS != "windows" {
 		return
 	}
-	if os.Getenv("XUI_DB_FOLDER") != "" {
+	if Getenv("DB_FOLDER") != "" {
 		return
 	}
 	oldDBFolder := "/etc/xmb"

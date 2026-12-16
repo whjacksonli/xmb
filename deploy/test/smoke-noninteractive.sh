@@ -3,7 +3,7 @@
 # smoke-noninteractive.sh — verify the non-interactive install path.
 #
 # Runs install.sh inside an Ubuntu container with NO TTY (piped) and
-# XUI_NONINTERACTIVE=1, then asserts:
+# XMB_NONINTERACTIVE=1 (legacy XUI_NONINTERACTIVE=1 also supported), then asserts:
 #   * /etc/x-ui/install-result.env exists (mode 600) with random, non-default creds
 #   * the panel reports hasDefaultCredential: false (no admin/admin remains)
 #   * the panel HTTP server actually serves on the generated port/base path
@@ -29,8 +29,8 @@ echo "== non-interactive install smoke test (image: $IMAGE, version: ${XUI_SMOKE
 
 docker run --rm \
     -v "${REPO_ROOT}/install.sh:/root/install.sh:ro" \
-    -e XUI_NONINTERACTIVE=1 \
-    -e XUI_SSL_MODE=none \
+    -e XMB_NONINTERACTIVE=1 \
+    -e XMB_SSL_MODE=none \
     -e XUI_SMOKE_VERSION="$XUI_SMOKE_VERSION" \
     -e DEBIAN_FRONTEND=noninteractive \
     "$IMAGE" bash -euo pipefail -c '

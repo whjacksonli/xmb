@@ -40,7 +40,7 @@ type PanelUpdateInfo struct {
 }
 
 const (
-	panelRepository      = "whjacksonli/xmb"
+	panelRepository      = config.DefaultRepository
 	panelUpdaterURL      = "https://raw.githubusercontent.com/" + panelRepository + "/main/update.sh"
 	maxPanelUpdaterBytes = 2 << 20
 	devReleaseTag        = "dev-latest"
@@ -65,18 +65,10 @@ type PanelUpdateStatus struct {
 	FinishedAt int64  `json:"finishedAt" example:"1735689612"`
 }
 
-var (
-	releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
-	panelRepoRegex     = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
-)
+var releaseCommitRegex = regexp.MustCompile(`(?i)commit=([0-9a-f]{7,40})`)
 
 func effectivePanelRepository() string {
-	for _, key := range []string{"XUI_REPO", "XMB_REPO"} {
-		if v := strings.TrimSpace(os.Getenv(key)); panelRepoRegex.MatchString(v) {
-			return v
-		}
-	}
-	return panelRepository
+	return config.GetRepository()
 }
 
 func panelEffectiveUpdaterURL() string {
@@ -275,7 +267,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	}
 
 	statusFile := config.GetUpdateStatusFilePath()
-	proxyEnv := "XUI_UPDATE_PROXY=" + (&service.SettingService{}).PanelEgressProxyURL()
+	proxyURL := (&service.SettingService{}).PanelEgressProxyURL()
 
 	mainFolder, serviceFolder := resolveUpdateFolders()
 	updateTag := ""
@@ -283,23 +275,17 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 		updateTag = devReleaseTag
 	}
 	updateScript := fmt.Sprintf("set -e; trap 'rm -f %s' EXIT; %s %s", shellQuote(scriptPath), shellQuote(bash), shellQuote(scriptPath))
-	runIDEnv := "XUI_UPDATE_RUN_ID=" + strconv.FormatInt(runID, 10)
-	statusFileEnv := "XUI_UPDATE_STATUS_FILE=" + statusFile
-	repoEnv := "XUI_REPO=" + effectivePanelRepository()
+	envPairs := buildPanelUpdateEnvPairs(mainFolder, serviceFolder, updateTag, effectivePanelRepository(), runID, statusFile, proxyURL)
 
 	if systemdRun, err := exec.LookPath("systemd-run"); err == nil {
 		unitName := fmt.Sprintf("xmb-web-update-%d", time.Now().Unix())
-		cmd := exec.CommandContext(context.Background(), systemdRun,
-			"--unit", unitName,
-			"--setenv", "XUI_MAIN_FOLDER="+mainFolder,
-			"--setenv", "XUI_SERVICE="+serviceFolder,
-			"--setenv", "XUI_UPDATE_TAG="+updateTag,
-			"--setenv", repoEnv,
-			"--setenv", runIDEnv,
-			"--setenv", statusFileEnv,
-			"--setenv", proxyEnv,
-			bash, "-lc", updateScript,
-		)
+		args := make([]string, 0, 2+len(envPairs)*2+3)
+		args = append(args, "--unit", unitName)
+		for _, pair := range envPairs {
+			args = append(args, "--setenv", pair)
+		}
+		args = append(args, bash, "-lc", updateScript)
+		cmd := exec.CommandContext(context.Background(), systemdRun, args...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			output := strings.TrimSpace(string(out))
@@ -317,15 +303,7 @@ func (s *PanelService) startUpdate(useDev bool) (int64, error) {
 	}
 
 	cmd := exec.CommandContext(context.Background(), bash, "-lc", updateScript)
-	cmd.Env = append(os.Environ(),
-		"XUI_MAIN_FOLDER="+mainFolder,
-		"XUI_SERVICE="+serviceFolder,
-		"XUI_UPDATE_TAG="+updateTag,
-		repoEnv,
-		runIDEnv,
-		statusFileEnv,
-		proxyEnv,
-	)
+	cmd.Env = append(os.Environ(), envPairs...)
 	setDetachedProcess(cmd)
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(scriptPath)
@@ -533,8 +511,28 @@ func commitsEqual(a, b string) bool {
 	return strings.HasPrefix(b, a)
 }
 
+func buildPanelUpdateEnvPairs(mainFolder, serviceFolder, updateTag, repo string, runID int64, statusFile, proxyURL string) []string {
+	runIDStr := strconv.FormatInt(runID, 10)
+	return []string{
+		"XMB_MAIN_FOLDER=" + mainFolder,
+		"XUI_MAIN_FOLDER=" + mainFolder,
+		"XMB_SERVICE=" + serviceFolder,
+		"XUI_SERVICE=" + serviceFolder,
+		"XMB_UPDATE_TAG=" + updateTag,
+		"XUI_UPDATE_TAG=" + updateTag,
+		"XMB_REPO=" + repo,
+		"XUI_REPO=" + repo,
+		"XMB_UPDATE_RUN_ID=" + runIDStr,
+		"XUI_UPDATE_RUN_ID=" + runIDStr,
+		"XMB_UPDATE_STATUS_FILE=" + statusFile,
+		"XUI_UPDATE_STATUS_FILE=" + statusFile,
+		"XMB_UPDATE_PROXY=" + proxyURL,
+		"XUI_UPDATE_PROXY=" + proxyURL,
+	}
+}
+
 func resolveUpdateFolders() (string, string) {
-	mainFolder := os.Getenv("XUI_MAIN_FOLDER")
+	mainFolder := config.Getenv("MAIN_FOLDER")
 	if mainFolder == "" {
 		if exePath, err := os.Executable(); err == nil {
 			mainFolder = filepath.Dir(exePath)
@@ -544,10 +542,7 @@ func resolveUpdateFolders() (string, string) {
 		mainFolder = "/usr/local/xmb"
 	}
 
-	serviceFolder := os.Getenv("XUI_SERVICE")
-	if serviceFolder == "" {
-		serviceFolder = "/etc/systemd/system"
-	}
+	serviceFolder := config.GetenvDefault("SERVICE", "/etc/systemd/system")
 	return mainFolder, serviceFolder
 }
 

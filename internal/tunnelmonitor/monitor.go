@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/whjacksonli/xmb/v2/internal/config"
 	"github.com/whjacksonli/xmb/v2/internal/logger"
 	"github.com/whjacksonli/xmb/v2/internal/util/netproxy"
 )
@@ -62,26 +62,16 @@ func DefaultConfig() Config {
 	}
 }
 
-// ConfigFromEnv builds Config from XUI_TUNNEL_HEALTH_* environment variables.
-//
-// Supported variables:
-//   - XUI_TUNNEL_HEALTH_MONITOR=true
-//   - XUI_TUNNEL_HEALTH_URL=https://www.cloudflare.com/cdn-cgi/trace
-//   - XUI_TUNNEL_HEALTH_PROXY=socks5://127.0.0.1:1080
-//   - XUI_TUNNEL_HEALTH_INTERVAL=30s
-//   - XUI_TUNNEL_HEALTH_TIMEOUT=10s
-//   - XUI_TUNNEL_HEALTH_FAILURES=3
-//   - XUI_TUNNEL_HEALTH_COOLDOWN=5m
 func ConfigFromEnv() Config {
 	cfg := DefaultConfig()
 
-	cfg.Enabled = parseBool(os.Getenv("XUI_TUNNEL_HEALTH_MONITOR"))
-	cfg.URL = firstNonEmpty(os.Getenv("XUI_TUNNEL_HEALTH_URL"), cfg.URL)
-	cfg.ProxyURL = strings.TrimSpace(os.Getenv("XUI_TUNNEL_HEALTH_PROXY"))
-	cfg.Interval = parseDurationEnv("XUI_TUNNEL_HEALTH_INTERVAL", cfg.Interval)
-	cfg.Timeout = parseDurationEnv("XUI_TUNNEL_HEALTH_TIMEOUT", cfg.Timeout)
-	cfg.Cooldown = parseDurationEnv("XUI_TUNNEL_HEALTH_COOLDOWN", cfg.Cooldown)
-	cfg.FailureThreshold = parseIntEnv("XUI_TUNNEL_HEALTH_FAILURES", cfg.FailureThreshold)
+	cfg.Enabled = parseBool(config.Getenv("TUNNEL_HEALTH_MONITOR"))
+	cfg.URL = firstNonEmpty(config.Getenv("TUNNEL_HEALTH_URL"), cfg.URL)
+	cfg.ProxyURL = config.GetenvTrimmed("TUNNEL_HEALTH_PROXY")
+	cfg.Interval = parseDurationEnv("TUNNEL_HEALTH_INTERVAL", cfg.Interval)
+	cfg.Timeout = parseDurationEnv("TUNNEL_HEALTH_TIMEOUT", cfg.Timeout)
+	cfg.Cooldown = parseDurationEnv("TUNNEL_HEALTH_COOLDOWN", cfg.Cooldown)
+	cfg.FailureThreshold = parseIntEnv("TUNNEL_HEALTH_FAILURES", cfg.FailureThreshold)
 
 	return cfg.Normalize()
 }
@@ -234,8 +224,8 @@ func parseBool(value string) bool {
 	}
 }
 
-func parseDurationEnv(name string, fallback time.Duration) time.Duration {
-	value := strings.TrimSpace(os.Getenv(name))
+func parseDurationEnv(suffix string, fallback time.Duration) time.Duration {
+	value := config.GetenvTrimmed(suffix)
 	if value == "" {
 		return fallback
 	}
@@ -248,8 +238,8 @@ func parseDurationEnv(name string, fallback time.Duration) time.Duration {
 	return d
 }
 
-func parseIntEnv(name string, fallback int) int {
-	value := strings.TrimSpace(os.Getenv(name))
+func parseIntEnv(suffix string, fallback int) int {
+	value := config.GetenvTrimmed(suffix)
 	if value == "" {
 		return fallback
 	}

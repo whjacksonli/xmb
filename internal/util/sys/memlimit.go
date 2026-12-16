@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/whjacksonli/xmb/v2/internal/config"
 )
 
 const (
@@ -39,7 +41,7 @@ func applyGCPercent() string {
 	}
 
 	pct := defaultGCPercent
-	if v := strings.TrimSpace(os.Getenv("XUI_GOGC")); v != "" {
+	if v := config.GetenvTrimmed("GOGC"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			pct = n
 		}
@@ -60,11 +62,13 @@ func applyMemoryLimit() (int64, string) {
 		return 0, "GOMEMLIMIT env (handled by the Go runtime)"
 	}
 
-	if v := strings.TrimSpace(os.Getenv("XUI_MEMORY_LIMIT")); v != "" {
-		if mb, err := strconv.ParseInt(v, 10, 64); err == nil && mb > 0 {
-			limit := mb << 20
-			debug.SetMemoryLimit(limit)
-			return limit, "XUI_MEMORY_LIMIT=" + v + "MiB"
+	if raw, key, ok := config.LookupEnvWithKey("MEMORY_LIMIT"); ok {
+		if v := strings.TrimSpace(raw); v != "" {
+			if mb, err := strconv.ParseInt(v, 10, 64); err == nil && mb > 0 {
+				limit := mb << 20
+				debug.SetMemoryLimit(limit)
+				return limit, key + "=" + v + "MiB"
+			}
 		}
 	}
 
@@ -77,11 +81,8 @@ func applyMemoryLimit() (int64, string) {
 	return 0, "no explicit budget; soft limit left at Go default"
 }
 
-// MemoryReleaseIntervalMinutes reports how often freed heap memory is returned to
-// the OS via debug.FreeOSMemory. XUI_MEMORY_RELEASE_INTERVAL overrides the
-// default; an explicit 0 disables the periodic release.
 func MemoryReleaseIntervalMinutes() int {
-	v := strings.TrimSpace(os.Getenv("XUI_MEMORY_RELEASE_INTERVAL"))
+	v := config.GetenvTrimmed("MEMORY_RELEASE_INTERVAL")
 	if v == "" {
 		return defaultReleaseMinutes
 	}

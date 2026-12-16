@@ -3,6 +3,7 @@ package panel
 import (
 	"fmt"
 	"os"
+	"reflect"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -73,9 +74,25 @@ func TestStableUpdateInfo(t *testing.T) {
 	}
 }
 
+func unsetPanelTestEnv(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		orig, existed := os.LookupEnv(key)
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+		t.Cleanup(func() {
+			if existed {
+				_ = os.Setenv(key, orig)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+}
+
 func TestPanelUpdateSourcesUseFork(t *testing.T) {
-	t.Setenv("XUI_REPO", "")
-	t.Setenv("XMB_REPO", "")
+	unsetPanelTestEnv(t, "XMB_REPO", "XUI_REPO")
 	if want := "https://raw.githubusercontent.com/whjacksonli/xmb/main/update.sh"; panelUpdaterURL != want {
 		t.Fatalf("panelUpdaterURL = %q, want %q", panelUpdaterURL, want)
 	}
@@ -91,12 +108,102 @@ func TestPanelUpdateSourcesUseFork(t *testing.T) {
 		}
 	}
 
-	t.Setenv("XUI_REPO", "customorg/xmb-mirror")
-	if want := "https://raw.githubusercontent.com/customorg/xmb-mirror/main/update.sh"; panelEffectiveUpdaterURL() != want {
-		t.Fatalf("override panelEffectiveUpdaterURL() = %q, want %q", panelEffectiveUpdaterURL(), want)
+	t.Run("legacy XUI_REPO fallback", func(t *testing.T) {
+		unsetPanelTestEnv(t, "XMB_REPO", "XUI_REPO")
+		t.Setenv("XUI_REPO", "customorg/xmb-mirror")
+		if want := "https://raw.githubusercontent.com/customorg/xmb-mirror/main/update.sh"; panelEffectiveUpdaterURL() != want {
+			t.Fatalf("override panelEffectiveUpdaterURL() = %q, want %q", panelEffectiveUpdaterURL(), want)
+		}
+		if want := "https://api.github.com/repos/customorg/xmb-mirror/releases/latest"; panelReleaseAPIURL("") != want {
+			t.Fatalf("override panelReleaseAPIURL = %q, want %q", panelReleaseAPIURL(""), want)
+		}
+	})
+
+	t.Run("XMB_REPO wins over XUI_REPO", func(t *testing.T) {
+		unsetPanelTestEnv(t, "XMB_REPO", "XUI_REPO")
+		t.Setenv("XUI_REPO", "legacyorg/xmb-old")
+		t.Setenv("XMB_REPO", "primaryorg/xmb-new")
+		if want := "https://raw.githubusercontent.com/primaryorg/xmb-new/main/update.sh"; panelEffectiveUpdaterURL() != want {
+			t.Fatalf("conflict panelEffectiveUpdaterURL() = %q, want %q", panelEffectiveUpdaterURL(), want)
+		}
+		if want := "https://api.github.com/repos/primaryorg/xmb-new/releases/latest"; panelReleaseAPIURL("") != want {
+			t.Fatalf("conflict panelReleaseAPIURL = %q, want %q", panelReleaseAPIURL(""), want)
+		}
+	})
+
+	t.Run("empty or invalid XMB_REPO uses default not XUI_REPO", func(t *testing.T) {
+		unsetPanelTestEnv(t, "XMB_REPO", "XUI_REPO")
+		t.Setenv("XUI_REPO", "legacyorg/xmb-old")
+		t.Setenv("XMB_REPO", "")
+		if got := effectivePanelRepository(); got != panelRepository {
+			t.Fatalf("empty XMB_REPO = %q, want %q", got, panelRepository)
+		}
+		t.Setenv("XMB_REPO", "not a repo")
+		if got := effectivePanelRepository(); got != panelRepository {
+			t.Fatalf("invalid XMB_REPO = %q, want %q", got, panelRepository)
+		}
+	})
+}
+
+func TestResolveUpdateFoldersEnvPrecedence(t *testing.T) {
+	t.Run("legacy only", func(t *testing.T) {
+		unsetPanelTestEnv(t, "XMB_MAIN_FOLDER", "XUI_MAIN_FOLDER", "XMB_SERVICE", "XUI_SERVICE")
+		t.Setenv("XUI_MAIN_FOLDER", "/opt/legacy-xmb")
+		t.Setenv("XUI_SERVICE", "/etc/legacy-systemd")
+		mainFolder, serviceFolder := resolveUpdateFolders()
+		if mainFolder != "/opt/legacy-xmb" || serviceFolder != "/etc/legacy-systemd" {
+			t.Fatalf("resolveUpdateFolders = (%q, %q)", mainFolder, serviceFolder)
+		}
+	})
+
+	t.Run("primary overrides legacy", func(t *testing.T) {
+		unsetPanelTestEnv(t, "XMB_MAIN_FOLDER", "XUI_MAIN_FOLDER", "XMB_SERVICE", "XUI_SERVICE")
+		t.Setenv("XUI_MAIN_FOLDER", "/opt/legacy-xmb")
+		t.Setenv("XUI_SERVICE", "/etc/legacy-systemd")
+		t.Setenv("XMB_MAIN_FOLDER", "/opt/primary-xmb")
+		t.Setenv("XMB_SERVICE", "/etc/primary-systemd")
+		mainFolder, serviceFolder := resolveUpdateFolders()
+		if mainFolder != "/opt/primary-xmb" || serviceFolder != "/etc/primary-systemd" {
+			t.Fatalf("resolveUpdateFolders = (%q, %q)", mainFolder, serviceFolder)
+		}
+	})
+
+	t.Run("explicit empty primary does not fall back to legacy", func(t *testing.T) {
+		unsetPanelTestEnv(t, "XMB_MAIN_FOLDER", "XUI_MAIN_FOLDER", "XMB_SERVICE", "XUI_SERVICE")
+		t.Setenv("XUI_MAIN_FOLDER", "/opt/legacy-xmb")
+		t.Setenv("XUI_SERVICE", "/etc/legacy-systemd")
+		t.Setenv("XMB_MAIN_FOLDER", "")
+		t.Setenv("XMB_SERVICE", "")
+		mainFolder, serviceFolder := resolveUpdateFolders()
+		if mainFolder == "/opt/legacy-xmb" {
+			t.Fatalf("empty XMB_MAIN_FOLDER leaked legacy folder: %q", mainFolder)
+		}
+		if serviceFolder != "/etc/systemd/system" {
+			t.Fatalf("empty XMB_SERVICE = %q, want /etc/systemd/system", serviceFolder)
+		}
+	})
+}
+
+func TestBuildPanelUpdateEnvPairsDualEmitsForTransition(t *testing.T) {
+	got := buildPanelUpdateEnvPairs("/usr/local/xmb", "/etc/systemd/system", "dev-latest", "org/xmb", 42, "/etc/xmb/update-status.json", "http://127.0.0.1:8080")
+	want := []string{
+		"XMB_MAIN_FOLDER=/usr/local/xmb",
+		"XUI_MAIN_FOLDER=/usr/local/xmb",
+		"XMB_SERVICE=/etc/systemd/system",
+		"XUI_SERVICE=/etc/systemd/system",
+		"XMB_UPDATE_TAG=dev-latest",
+		"XUI_UPDATE_TAG=dev-latest",
+		"XMB_REPO=org/xmb",
+		"XUI_REPO=org/xmb",
+		"XMB_UPDATE_RUN_ID=42",
+		"XUI_UPDATE_RUN_ID=42",
+		"XMB_UPDATE_STATUS_FILE=/etc/xmb/update-status.json",
+		"XUI_UPDATE_STATUS_FILE=/etc/xmb/update-status.json",
+		"XMB_UPDATE_PROXY=http://127.0.0.1:8080",
+		"XUI_UPDATE_PROXY=http://127.0.0.1:8080",
 	}
-	if want := "https://api.github.com/repos/customorg/xmb-mirror/releases/latest"; panelReleaseAPIURL("") != want {
-		t.Fatalf("override panelReleaseAPIURL = %q, want %q", panelReleaseAPIURL(""), want)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("buildPanelUpdateEnvPairs =\n%v\nwant\n%v", got, want)
 	}
 }
 

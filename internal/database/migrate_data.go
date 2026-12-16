@@ -144,7 +144,7 @@ func MigrateData(srcPath, dstDSN string) error {
 	}
 
 	log.Printf("Migration complete: %d rows across %d tables.", totalRows, len(migrationModels()))
-	log.Println("Set XUI_DB_TYPE=postgres and XUI_DB_DSN=... in /etc/default/xmb, then restart xmb.")
+	log.Println("Set XMB_DB_TYPE=postgres and XMB_DB_DSN=... in /etc/default/xmb, then restart xmb.")
 	return nil
 }
 

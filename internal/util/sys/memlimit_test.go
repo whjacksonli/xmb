@@ -113,6 +113,7 @@ func TestCgroupMemoryLimitAt(t *testing.T) {
 func TestApplyMemoryLimitHonorsExplicitBudgets(t *testing.T) {
 	previous := debug.SetMemoryLimit(-1)
 	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+	unsetSysEnv(t, "GOMEMLIMIT", "XMB_MEMORY_LIMIT", "XUI_MEMORY_LIMIT")
 	t.Setenv("GOMEMLIMIT", "256MiB")
 	t.Setenv("XUI_MEMORY_LIMIT", "128")
 	if limit, source := applyMemoryLimit(); limit != 0 || source != "GOMEMLIMIT env (handled by the Go runtime)" {
@@ -127,5 +128,102 @@ func TestApplyMemoryLimitHonorsExplicitBudgets(t *testing.T) {
 	}
 	if got := debug.SetMemoryLimit(-1); got != 128<<20 {
 		t.Fatalf("runtime limit = %d, want %d", got, int64(128<<20))
+	}
+
+	t.Setenv("XMB_MEMORY_LIMIT", "192")
+	if limit, source := applyMemoryLimit(); limit != 192<<20 || source != "XMB_MEMORY_LIMIT=192MiB" {
+		t.Fatalf("XMB_MEMORY_LIMIT must override XUI_MEMORY_LIMIT: %d, %q", limit, source)
+	}
+
+	t.Setenv("XMB_MEMORY_LIMIT", "")
+	if _, source := applyMemoryLimit(); source == "XUI_MEMORY_LIMIT=128MiB" {
+		t.Fatalf("empty XMB_MEMORY_LIMIT must not fall back to XUI_MEMORY_LIMIT: %q", source)
+	}
+
+	t.Setenv("XMB_MEMORY_LIMIT", "invalid")
+	if _, source := applyMemoryLimit(); source == "XUI_MEMORY_LIMIT=128MiB" {
+		t.Fatalf("invalid XMB_MEMORY_LIMIT must not fall back to XUI_MEMORY_LIMIT: %q", source)
+	}
+}
+
+func TestMemoryTuningEnvPrecedence(t *testing.T) {
+	t.Run("GOGC precedence", func(t *testing.T) {
+		previous := debug.SetGCPercent(-1)
+		debug.SetGCPercent(previous)
+		t.Cleanup(func() { debug.SetGCPercent(previous) })
+
+		unsetSysEnv(t, "GOGC", "XMB_GOGC", "XUI_GOGC")
+		if got := applyGCPercent(); got != "GC percent set to 75" {
+			t.Fatalf("default applyGCPercent = %q", got)
+		}
+
+		t.Setenv("XUI_GOGC", "50")
+		if got := applyGCPercent(); got != "GC percent set to 50" {
+			t.Fatalf("legacy XUI_GOGC = %q", got)
+		}
+
+		t.Setenv("XMB_GOGC", "60")
+		if got := applyGCPercent(); got != "GC percent set to 60" {
+			t.Fatalf("XMB_GOGC override = %q", got)
+		}
+
+		t.Setenv("XMB_GOGC", "")
+		if got := applyGCPercent(); got != "GC percent set to 75" {
+			t.Fatalf("empty XMB_GOGC must use default not legacy: %q", got)
+		}
+
+		t.Setenv("XMB_GOGC", "bad")
+		if got := applyGCPercent(); got != "GC percent set to 75" {
+			t.Fatalf("invalid XMB_GOGC must use default not legacy: %q", got)
+		}
+
+		t.Setenv("GOGC", "100")
+		if got := applyGCPercent(); got != "GC percent: GOGC env (handled by the Go runtime)" {
+			t.Fatalf("Go native GOGC must retain precedence: %q", got)
+		}
+	})
+
+	t.Run("release interval precedence", func(t *testing.T) {
+		unsetSysEnv(t, "XMB_MEMORY_RELEASE_INTERVAL", "XUI_MEMORY_RELEASE_INTERVAL")
+		if got := MemoryReleaseIntervalMinutes(); got != defaultReleaseMinutes {
+			t.Fatalf("default = %d, want %d", got, defaultReleaseMinutes)
+		}
+
+		t.Setenv("XUI_MEMORY_RELEASE_INTERVAL", "5")
+		if got := MemoryReleaseIntervalMinutes(); got != 5 {
+			t.Fatalf("legacy = %d, want 5", got)
+		}
+
+		t.Setenv("XMB_MEMORY_RELEASE_INTERVAL", "0")
+		if got := MemoryReleaseIntervalMinutes(); got != 0 {
+			t.Fatalf("primary zero = %d, want 0", got)
+		}
+
+		t.Setenv("XMB_MEMORY_RELEASE_INTERVAL", "")
+		if got := MemoryReleaseIntervalMinutes(); got != defaultReleaseMinutes {
+			t.Fatalf("empty primary = %d, want %d", got, defaultReleaseMinutes)
+		}
+
+		t.Setenv("XMB_MEMORY_RELEASE_INTERVAL", "invalid")
+		if got := MemoryReleaseIntervalMinutes(); got != defaultReleaseMinutes {
+			t.Fatalf("invalid primary = %d, want %d", got, defaultReleaseMinutes)
+		}
+	})
+}
+
+func unsetSysEnv(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		orig, existed := os.LookupEnv(key)
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+		t.Cleanup(func() {
+			if existed {
+				_ = os.Setenv(key, orig)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
 	}
 }

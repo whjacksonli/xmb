@@ -33,7 +33,7 @@
       "options": {
         "cwd": "${workspaceFolder}",
         "env": {
-          "XUI_DEBUG": "true"
+          "XMB_DEBUG": "true"
         }
       },
       "problemMatcher": [

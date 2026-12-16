@@ -298,20 +298,56 @@ func TestCheckFail2BanInstalled_EmptyEnvSkipsClientProbe(t *testing.T) {
 	}
 }
 
+func unsetJobTestEnv(t *testing.T, keys ...string) {
+	t.Helper()
+	for _, key := range keys {
+		value, ok := os.LookupEnv(key)
+		_ = os.Unsetenv(key)
+		t.Cleanup(func() {
+			if ok {
+				_ = os.Setenv(key, value)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+}
+
 func TestIsFail2BanEnabled_DefaultsToEnabledWhenUnset(t *testing.T) {
-	value, ok := os.LookupEnv("XUI_ENABLE_FAIL2BAN")
-	os.Unsetenv("XUI_ENABLE_FAIL2BAN")
-	t.Cleanup(func() {
-		if ok {
-			os.Setenv("XUI_ENABLE_FAIL2BAN", value)
-		} else {
-			os.Unsetenv("XUI_ENABLE_FAIL2BAN")
+	unsetJobTestEnv(t, "XMB_ENABLE_FAIL2BAN", "XUI_ENABLE_FAIL2BAN")
+
+	if !isFail2BanEnabled() {
+		t.Fatal("fail2ban should default to enabled when XMB_ENABLE_FAIL2BAN and XUI_ENABLE_FAIL2BAN are unset")
+	}
+}
+
+func TestIsFail2BanEnabled_XMBPrecedence(t *testing.T) {
+	t.Run("XMB true overrides XUI false", func(t *testing.T) {
+		unsetJobTestEnv(t, "XMB_ENABLE_FAIL2BAN", "XUI_ENABLE_FAIL2BAN")
+		t.Setenv("XUI_ENABLE_FAIL2BAN", "false")
+		t.Setenv("XMB_ENABLE_FAIL2BAN", "true")
+		if !isFail2BanEnabled() {
+			t.Fatal("XMB_ENABLE_FAIL2BAN=true must override XUI_ENABLE_FAIL2BAN=false")
 		}
 	})
 
-	if !isFail2BanEnabled() {
-		t.Fatal("fail2ban should default to enabled when XUI_ENABLE_FAIL2BAN is unset")
-	}
+	t.Run("XMB false overrides XUI true", func(t *testing.T) {
+		unsetJobTestEnv(t, "XMB_ENABLE_FAIL2BAN", "XUI_ENABLE_FAIL2BAN")
+		t.Setenv("XUI_ENABLE_FAIL2BAN", "true")
+		t.Setenv("XMB_ENABLE_FAIL2BAN", "false")
+		if isFail2BanEnabled() {
+			t.Fatal("XMB_ENABLE_FAIL2BAN=false must override XUI_ENABLE_FAIL2BAN=true")
+		}
+	})
+
+	t.Run("empty XMB overrides XUI true", func(t *testing.T) {
+		unsetJobTestEnv(t, "XMB_ENABLE_FAIL2BAN", "XUI_ENABLE_FAIL2BAN")
+		t.Setenv("XUI_ENABLE_FAIL2BAN", "true")
+		t.Setenv("XMB_ENABLE_FAIL2BAN", "")
+		if isFail2BanEnabled() {
+			t.Fatal("empty XMB_ENABLE_FAIL2BAN must disable without falling back to XUI_ENABLE_FAIL2BAN=true")
+		}
+	})
 }
 
 func TestCheckFail2BanInstalled_EnabledEnvProbesClient(t *testing.T) {

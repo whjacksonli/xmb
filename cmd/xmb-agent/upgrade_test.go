@@ -251,6 +251,21 @@ func TestAgentUpgradePrefersThinPackageAndStrictFallback(t *testing.T) {
 			t.Fatalf("Upgrade with XMB_REPO override: %v", err)
 		}
 	})
+
+	t.Run("RPC req.Repo overrides XMB_REPO and agent ignores legacy XUI_REPO", func(t *testing.T) {
+		t.Setenv("XMB_REPO", "envorg/xmb-env")
+		t.Setenv("XUI_REPO", "legacyorg/xui-old")
+		if got := resolveAgentReleaseRepo("rpcorg/xmb-rpc"); got != "rpcorg/xmb-rpc" {
+			t.Fatalf("resolveAgentReleaseRepo with RPC repo = %q, want rpcorg/xmb-rpc", got)
+		}
+		if got := resolveAgentReleaseRepo(""); got != "envorg/xmb-env" {
+			t.Fatalf("resolveAgentReleaseRepo with XMB_REPO = %q, want envorg/xmb-env", got)
+		}
+		t.Setenv("XMB_REPO", "")
+		if got := resolveAgentReleaseRepo(""); got != defaultAgentReleaseRepo {
+			t.Fatalf("resolveAgentReleaseRepo with empty XMB_REPO = %q, want %q", got, defaultAgentReleaseRepo)
+		}
+	})
 }
 
 func TestAgentUpgradeResume(t *testing.T) {

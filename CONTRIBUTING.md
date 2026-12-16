@@ -32,12 +32,12 @@ cd ..
 `.env.example` ships with defaults that keep the database, logs, and xray binary inside the local `x-ui/` folder so nothing escapes the project directory:
 
 ```
-XUI_DEBUG=true
-XUI_DB_FOLDER=x-ui
-XUI_LOG_FOLDER=x-ui
-XUI_BIN_FOLDER=x-ui
-XUI_INIT_WEB_BASE_PATH=/
-# XUI_PORT=8080
+XMB_DEBUG=true
+XMB_DB_FOLDER=xmb
+XMB_LOG_FOLDER=xmb
+XMB_BIN_FOLDER=xmb
+XMB_INIT_WEB_BASE_PATH=/
+# XMB_PORT=8080
 ```
 
 Drop the matching Xray binary (`xray-linux-amd64` on the supported target) plus `geoip.dat` and `geosite.dat` into `x-ui/`. Obtain the pinned version from [Xray-core releases](https://github.com/XTLS/Xray-core/releases); do not add IR/RU databases.
@@ -52,7 +52,7 @@ Open [http://localhost:2053](http://localhost:2053). A new database gets random 
 
 ### Inside VS Code
 
-The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3x-ui (Debug)** for the default SQLite setup, and **Run 3x-ui (Postgres)** which points `XUI_DB_TYPE`/`XUI_DB_DSN` at a local PostgreSQL. The Postgres profile also prepends the PostgreSQL `bin` to `PATH` so the panel can find `pg_dump`/`pg_restore` (the `postgresql-client` tools used for DB backup/restore) — adjust the DSN and that path to your machine:
+The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3x-ui (Debug)** for the default SQLite setup, and **Run 3x-ui (Postgres)** which points `XMB_DB_TYPE`/`XMB_DB_DSN` (with legacy `XUI_*` fallback) at a local PostgreSQL. The Postgres profile also prepends the PostgreSQL `bin` to `PATH` so the panel can find `pg_dump`/`pg_restore` (the `postgresql-client` tools used for DB backup/restore) — adjust the DSN and that path to your machine:
 
 ```jsonc
 {
@@ -67,10 +67,10 @@ The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3
       "program": "${workspaceFolder}",
       "cwd": "${workspaceFolder}",
       "env": {
-        "XUI_DEBUG": "true",
-        "XUI_DB_FOLDER": "x-ui",
-        "XUI_LOG_FOLDER": "x-ui",
-        "XUI_BIN_FOLDER": "x-ui"
+        "XMB_DEBUG": "true",
+        "XMB_DB_FOLDER": "x-ui",
+        "XMB_LOG_FOLDER": "x-ui",
+        "XMB_BIN_FOLDER": "x-ui"
       },
       "console": "integratedTerminal"
     },
@@ -82,11 +82,11 @@ The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3
       "program": "${workspaceFolder}",
       "cwd": "${workspaceFolder}",
       "env": {
-        "XUI_DEBUG": "true",
-        "XUI_LOG_FOLDER": "x-ui",
-        "XUI_BIN_FOLDER": "x-ui",
-        "XUI_DB_TYPE": "postgres",
-        "XUI_DB_DSN": "postgres://xui:xuipass@127.0.0.1:5432/xui?sslmode=disable",
+        "XMB_DEBUG": "true",
+        "XMB_LOG_FOLDER": "x-ui",
+        "XMB_BIN_FOLDER": "x-ui",
+        "XMB_DB_TYPE": "postgres",
+        "XMB_DB_DSN": "postgres://xui:xuipass@127.0.0.1:5432/xui?sslmode=disable",
         "PATH": "C:\\Program Files\\PostgreSQL\\18\\bin;${env:PATH}"
       },
       "console": "integratedTerminal"
@@ -130,7 +130,7 @@ Locale strings live in `internal/web/translation/<locale>.json`, **not** under `
 
 The Vite dev proxy serves the admin SPA for any `/panel/*` URL — `bypassMigratedRoute` in `vite.config.js` rewrites those requests to `index.html` and lets React Router take over — while forwarding `/panel/api/*`, `/panel/api/setting/*`, `/panel/api/xray/*`, and the WebSocket to the Go panel. Because routing is now client-side, new panel routes need no proxy or allowlist changes.
 
-> **`XUI_DEBUG=true` gotcha** — in debug mode the panel serves HTML from the embedded FS (frozen at the last `go build` / `go run`) but JS/CSS off disk. Re-running `npm run build` without restarting Go leaves the embedded HTML pointing at the *old* hashed asset names, producing a blank page with 404s in the console. Always restart `go run .` after a frontend rebuild.
+> **`XMB_DEBUG=true` (or `XUI_DEBUG=true`) gotcha** — in debug mode the panel serves HTML from the embedded FS (frozen at the last `go build` / `go run`) but JS/CSS off disk. Re-running `npm run build` without restarting Go leaves the embedded HTML pointing at the *old* hashed asset names, producing a blank page with 404s in the console. Always restart `go run .` after a frontend rebuild.
 
 ### Adding a new page
 
@@ -253,19 +253,22 @@ This fork runs mutation testing manually on demand rather than on a nightly CI s
 
 ## Useful environment variables
 
-| Variable | Default | Purpose |
-|----------|---------|---------|
-| `XUI_DEBUG` | `false` | Verbose logs + Gin debug mode + serve `/assets` from disk |
-| `XUI_LOG_LEVEL` | `info` | `debug` / `info` / `notice` / `warning` / `error` |
-| `XUI_DB_FOLDER` | platform default | Where `x-ui.db` lives |
-| `XUI_LOG_FOLDER` | platform default | Where `3xui.log` lives |
-| `XUI_BIN_FOLDER` | `bin` | Where the xray binary, geo files, and xray `config.json` live |
-| `XUI_INIT_WEB_BASE_PATH` | `/` | The initial URI path for the web panel |
-| `XUI_PORT` | persisted `webPort` | Runtime-only web panel listener port override (`1` through `65535`) |
-| `XUI_DB_TYPE` | `sqlite` | Set to `postgres` to use PostgreSQL via `XUI_DB_DSN` |
-| `XUI_DB_DSN` | — | PostgreSQL DSN when `XUI_DB_TYPE=postgres` |
+All runtime environment variables prefer `XMB_*` and fall back to legacy `XUI_*` only when the corresponding `XMB_*` variable is unset.
 
-A valid `XUI_PORT` takes precedence over the database-backed `webPort` for the
+| Variable | Legacy fallback | Default | Purpose |
+|----------|-----------------|---------|---------|
+| `XMB_DEBUG` | `XUI_DEBUG` | `false` | Verbose logs + Gin debug mode + serve `/assets` from disk |
+| `XMB_LOG_LEVEL` | `XUI_LOG_LEVEL` | `info` | `debug` / `info` / `notice` / `warning` / `error` |
+| `XMB_DB_FOLDER` | `XUI_DB_FOLDER` | platform default | Where `xmb.db` lives |
+| `XMB_LOG_FOLDER` | `XUI_LOG_FOLDER` | platform default | Where `3xui.log` lives |
+| `XMB_BIN_FOLDER` | `XUI_BIN_FOLDER` | `bin` | Where the xray binary, geo files, and xray `config.json` live |
+| `XMB_INIT_WEB_BASE_PATH` | `XUI_INIT_WEB_BASE_PATH` | `/` | The initial URI path for the web panel |
+| `XMB_PORT` | `XUI_PORT` | persisted `webPort` | Runtime-only web panel listener port override (`1` through `65535`) |
+| `XMB_DB_TYPE` | `XUI_DB_TYPE` | `sqlite` | Set to `postgres` to use PostgreSQL via `XMB_DB_DSN` |
+| `XMB_DB_DSN` | `XUI_DB_DSN` | — | PostgreSQL DSN when `XMB_DB_TYPE=postgres` |
+| `XMB_REPO` | `XUI_REPO` | `whjacksonli/xmb` | GitHub repo override for panel updates and Agent install script |
+
+A valid `XMB_PORT` (or fallback `XUI_PORT`) takes precedence over the database-backed `webPort` for the
 current process without changing the stored setting. Unset, empty, whitespace-only,
 malformed, or out-of-range values fall back to `webPort`; invalid configured values
 also produce a warning. Only native Linux amd64 installations are distributed.

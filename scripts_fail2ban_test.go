@@ -50,8 +50,11 @@ func TestNativeFail2banLifecycle(t *testing.T) {
 		{name: "Enter declines", command: "export NONINTERACTIVE=0; printf '\\n' | setup_install", wantChoice: "false"},
 		{name: "Yes enables", command: "export NONINTERACTIVE=0; printf 'y\\n' | setup_install", wantChoice: "true", setup: true, installed: true, jail: true},
 		{name: "unattended unset", command: "setup_install", wantChoice: "false"},
-		{name: "unattended false", command: "XUI_ENABLE_FAIL2BAN=false setup_install", wantChoice: "false"},
-		{name: "unattended true", command: "XUI_ENABLE_FAIL2BAN=true setup_install", wantChoice: "true", setup: true, installed: true, jail: true},
+		{name: "unattended legacy false", command: "XUI_ENABLE_FAIL2BAN=false setup_install", wantChoice: "false"},
+		{name: "unattended legacy true", command: "XUI_ENABLE_FAIL2BAN=true setup_install", wantChoice: "true", setup: true, installed: true, jail: true},
+		{name: "unattended primary true", command: "XMB_ENABLE_FAIL2BAN=true setup_install", wantChoice: "true", setup: true, installed: true, jail: true},
+		{name: "unattended conflict primary false overrides legacy true", command: "XMB_ENABLE_FAIL2BAN=false XUI_ENABLE_FAIL2BAN=true setup_install", wantChoice: "false"},
+		{name: "unattended empty primary disables without legacy fallback", command: "XMB_ENABLE_FAIL2BAN= XUI_ENABLE_FAIL2BAN=true setup_install", wantChoice: "false"},
 		{name: "retry configured jail without replacing its ban duration", initial: "legacy", command: "rm \"$TEST_DIR/managed-running\"; XUI_ENABLE_FAIL2BAN=true setup_update; test -e \"$TEST_DIR/managed-running\"", wantChoice: "true", installed: true, jail: true},
 		{name: "legacy active keeps configuration", initial: "legacy", command: "setup_update", installed: true, jail: true},
 		{name: "update without managed jail", initial: "ssh", command: "setup_update", wantChoice: "false", installed: true, ssh: true},
@@ -78,7 +81,7 @@ func TestNativeFail2banLifecycle(t *testing.T) {
 			writeFail2banFixture(t, dir, "env", "XUI_DB_TYPE=postgres\nOTHER_KEY='value with spaces'\n")
 			cmd := exec.CommandContext(t.Context(), bash, "-c", driver+"\n"+tc.command)
 			for _, e := range os.Environ() {
-				if !strings.HasPrefix(e, "XUI_") && !strings.HasPrefix(e, "NONINTERACTIVE=") && !strings.HasPrefix(e, "TEST_DIR=") {
+				if !strings.HasPrefix(e, "XUI_") && !strings.HasPrefix(e, "XMB_") && !strings.HasPrefix(e, "NONINTERACTIVE=") && !strings.HasPrefix(e, "TEST_DIR=") {
 					cmd.Env = append(cmd.Env, e)
 				}
 			}
@@ -89,7 +92,7 @@ func TestNativeFail2banLifecycle(t *testing.T) {
 			}
 			wantEnv := "XUI_DB_TYPE=postgres\nOTHER_KEY='value with spaces'\n"
 			if tc.wantChoice != "" {
-				wantEnv += "XUI_ENABLE_FAIL2BAN=" + tc.wantChoice + "\n"
+				wantEnv += "XMB_ENABLE_FAIL2BAN=" + tc.wantChoice + "\n"
 			}
 			if env := readFail2banScriptState(t, dir, "env"); env != wantEnv {
 				t.Errorf("preference file = %q, want stored %s and untouched options", env, tc.wantChoice)
@@ -166,7 +169,7 @@ setup_fail2ban_iplimit() {
 		t.Fatal(err)
 	}
 	for _, name := range []string{
-		"confirm", "read_fail2ban_preference", "persist_fail2ban_preference",
+		"confirm", "read_fail2ban_preference_from_file", "read_fail2ban_preference", "persist_fail2ban_preference",
 		"iplimit_jail_configured", "setup_fail2ban_for_lifecycle", "apply_iplimit_preference",
 		"iplimit_remove_conflicts", "iplimit_can_uninstall", "remove_iplimit_jail",
 		"install_iplimit", "remove_iplimit", "iplimit_ban_tools_present", "ensure_iplimit_ban_tools",
@@ -211,7 +214,8 @@ func TestIPLimitBanToolsAreEnsured(t *testing.T) {
 		{name: "writing the action installs the missing tools", command: "create_iplimit_jails", wantPackages: install},
 		{name: "present tools need no package and no restart", command: "create_iplimit_jails", present: true, jail: true},
 		{name: "an update repairs a running legacy jail", command: "setup_fail2ban_for_lifecycle update", jail: true, wantPackages: install, wantRestarts: "restart 3x-ipl\n"},
-		{name: "an update repairs a stored opt-in", command: "setup_fail2ban_for_lifecycle update", env: "XUI_ENABLE_FAIL2BAN=true\n", jail: true, wantPackages: install, wantRestarts: "restart 3x-ipl\n"},
+		{name: "an update repairs a stored legacy opt-in", command: "setup_fail2ban_for_lifecycle update", env: "XUI_ENABLE_FAIL2BAN=true\n", jail: true, wantPackages: install, wantRestarts: "restart 3x-ipl\n"},
+		{name: "an update repairs a stored primary opt-in", command: "setup_fail2ban_for_lifecycle update", env: "XMB_ENABLE_FAIL2BAN=true\n", jail: true, wantPackages: install, wantRestarts: "restart 3x-ipl\n"},
 		{name: "tools that cannot be installed fail the setup", command: "create_iplimit_jails", unavailable: true, wantPackages: install, wantFailure: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -255,7 +259,7 @@ fail2ban-client() {
 			writeFail2banFixture(t, dir, "restarts", "")
 			cmd := exec.CommandContext(t.Context(), bash, "-c", driver+"\n"+tc.command)
 			for _, e := range os.Environ() {
-				if !strings.HasPrefix(e, "XUI_") && !strings.HasPrefix(e, "TEST_DIR=") {
+				if !strings.HasPrefix(e, "XUI_") && !strings.HasPrefix(e, "XMB_") && !strings.HasPrefix(e, "TEST_DIR=") {
 					cmd.Env = append(cmd.Env, e)
 				}
 			}
@@ -327,6 +331,62 @@ func TestNativeFail2banStockSSHBackend(t *testing.T) {
 			}
 			if readFail2banScriptState(t, dir, "fail2ban/jail.conf") != stock || readFail2banScriptState(t, dir, "fail2ban/jail.d/monitor.local") != ownJail {
 				t.Fatal("stock config or independent jail was rewritten")
+			}
+		})
+	}
+}
+
+func TestUpgradePreservesExistingLegacyFail2banEnvFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("requires bash")
+	}
+
+	tests := []struct {
+		name      string
+		envFile   string
+		command   string
+		wantSetup bool
+	}{
+		{
+			name:      "legacy opt-in preserved untouched on update",
+			envFile:   "XUI_DB_TYPE=postgres\nXUI_ENABLE_FAIL2BAN=true\n",
+			command:   "setup_update",
+			wantSetup: true,
+		},
+		{
+			name:      "legacy opt-out wins over ambient XMB and stays untouched",
+			envFile:   "XUI_DB_TYPE=postgres\nXUI_ENABLE_FAIL2BAN=false\n",
+			command:   "XMB_ENABLE_FAIL2BAN=true setup_update",
+			wantSetup: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			driver := setupFail2banScriptFixture(t, dir)
+			writeFail2banFixture(t, dir, "env", tc.envFile)
+			cmd := exec.CommandContext(t.Context(), bash, "-c", driver+"\n"+tc.command)
+			for _, e := range os.Environ() {
+				if !strings.HasPrefix(e, "XUI_") && !strings.HasPrefix(e, "XMB_") && !strings.HasPrefix(e, "NONINTERACTIVE=") && !strings.HasPrefix(e, "TEST_DIR=") {
+					cmd.Env = append(cmd.Env, e)
+				}
+			}
+			cmd.Env = append(cmd.Env, "TEST_DIR="+dir)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("shell flow: %v\n%s", err, out)
+			}
+			if got := readFail2banScriptState(t, dir, "env"); got != tc.envFile {
+				t.Fatalf("existing env file was rewritten: got %q, want %q", got, tc.envFile)
+			}
+			_, statErr := os.Stat(filepath.Join(dir, "setup"))
+			if (statErr == nil) != tc.wantSetup {
+				t.Fatalf("setup present = %t, want %t", statErr == nil, tc.wantSetup)
 			}
 		})
 	}

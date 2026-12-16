@@ -50,8 +50,8 @@ bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.s
 # 安装 / 升级主分支开发版（dev-latest）
 bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.sh) dev
 
-# 无人值守安装
-XUI_NONINTERACTIVE=1 bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.sh)
+# 无人值守安装（兼容旧 XUI_NONINTERACTIVE=1）
+XMB_NONINTERACTIVE=1 bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.sh)
 ```
 
 安装完成后可执行 `xmb` 打开终端管理菜单；全新安装的随机管理员凭据保存在 `/etc/xmb/install-result.env`。旧版 `/etc/x-ui` 与 `x-ui.service` 会在安装或升级时自动迁移至 `/etc/xmb/xmb.db` 并清理旧服务。
@@ -73,11 +73,11 @@ curl -fsSL https://raw.githubusercontent.com/whjacksonli/xmb/main/install-agent.
 
 ## 存储配置
 
-默认使用 SQLite（`/etc/xmb/xmb.db`）。如需切换 PostgreSQL，设置环境变量：
+默认使用 SQLite（`/etc/xmb/xmb.db`）。如需切换 PostgreSQL，设置环境变量（首选 `XMB_*`，同时保留旧 `XUI_*` 完整回退；若两者同时设置，以 `XMB_*` 为准）：
 
 ```bash
-XUI_DB_TYPE=postgres
-XUI_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
+XMB_DB_TYPE=postgres
+XMB_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
 ```
 
 ## 文档与本地开发
