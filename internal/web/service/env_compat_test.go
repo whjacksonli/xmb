@@ -56,6 +56,94 @@ func TestResolveAgentInstallScriptURLPrecedence(t *testing.T) {
 	}
 }
 
+func TestAgentInstallCommandAndUpgradeRepoPropagation(t *testing.T) {
+	const defaultPrefix = "curl -fsSL https://raw.githubusercontent.com/whjacksonli/xmb/main/install-agent.sh | sudo bash -s --"
+	tests := []struct {
+		name        string
+		setXMB      bool
+		xmbVal      string
+		setXUI      bool
+		xuiVal      string
+		wantPrefix  string
+		wantRPCRepo string
+	}{
+		{
+			name:        "unset preserves agent setting",
+			wantPrefix:  defaultPrefix,
+			wantRPCRepo: "",
+		},
+		{
+			name:        "explicit default repo preserves agent setting",
+			setXMB:      true,
+			xmbVal:      "whjacksonli/xmb",
+			setXUI:      true,
+			xuiVal:      "legacyorg/xmb-fork",
+			wantPrefix:  defaultPrefix,
+			wantRPCRepo: "",
+		},
+		{
+			name:        "legacy custom repo propagates to sudo script and RPC",
+			setXUI:      true,
+			xuiVal:      "legacyorg/xmb-fork",
+			wantPrefix:  "curl -fsSL https://raw.githubusercontent.com/legacyorg/xmb-fork/main/install-agent.sh | sudo env XMB_REPO='legacyorg/xmb-fork' bash -s --",
+			wantRPCRepo: "legacyorg/xmb-fork",
+		},
+		{
+			name:        "primary custom repo propagates to sudo script and RPC",
+			setXMB:      true,
+			xmbVal:      "primaryorg/xmb-fork",
+			wantPrefix:  "curl -fsSL https://raw.githubusercontent.com/primaryorg/xmb-fork/main/install-agent.sh | sudo env XMB_REPO='primaryorg/xmb-fork' bash -s --",
+			wantRPCRepo: "primaryorg/xmb-fork",
+		},
+		{
+			name:        "conflict uses XMB_REPO for sudo script and RPC",
+			setXMB:      true,
+			xmbVal:      "primaryorg/xmb-fork",
+			setXUI:      true,
+			xuiVal:      "legacyorg/xmb-fork",
+			wantPrefix:  "curl -fsSL https://raw.githubusercontent.com/primaryorg/xmb-fork/main/install-agent.sh | sudo env XMB_REPO='primaryorg/xmb-fork' bash -s --",
+			wantRPCRepo: "primaryorg/xmb-fork",
+		},
+		{
+			name:        "empty XMB_REPO blocks legacy XUI_REPO and preserves agent setting",
+			setXMB:      true,
+			xmbVal:      "",
+			setXUI:      true,
+			xuiVal:      "legacyorg/xmb-fork",
+			wantPrefix:  defaultPrefix,
+			wantRPCRepo: "",
+		},
+		{
+			name:        "invalid XMB_REPO blocks legacy XUI_REPO and preserves agent setting",
+			setXMB:      true,
+			xmbVal:      "bad repo",
+			setXUI:      true,
+			xuiVal:      "legacyorg/xmb-fork",
+			wantPrefix:  defaultPrefix,
+			wantRPCRepo: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			unsetServiceTestEnv(t, "XMB_REPO", "XUI_REPO")
+			if tt.setXMB {
+				t.Setenv("XMB_REPO", tt.xmbVal)
+			}
+			if tt.setXUI {
+				t.Setenv("XUI_REPO", tt.xuiVal)
+			}
+			if got := buildAgentInstallCommandPrefix(); got != tt.wantPrefix {
+				t.Fatalf("buildAgentInstallCommandPrefix = %q, want %q", got, tt.wantPrefix)
+			}
+			req := buildUpgradeAgentRequest("v2.1.0")
+			if req.Version != "v2.1.0" || req.Repo != tt.wantRPCRepo {
+				t.Fatalf("buildUpgradeAgentRequest = %+v, want Version=v2.1.0 Repo=%q", req, tt.wantRPCRepo)
+			}
+		})
+	}
+}
+
 func TestInitWebBasePathFromEnvPrecedence(t *testing.T) {
 	tests := []struct {
 		name   string

@@ -142,6 +142,10 @@ func TestPanelUpdateSourcesUseFork(t *testing.T) {
 		if got := effectivePanelRepository(); got != panelRepository {
 			t.Fatalf("invalid XMB_REPO = %q, want %q", got, panelRepository)
 		}
+		t.Setenv("XMB_REPO", panelRepository)
+		if got := effectivePanelRepository(); got != panelRepository {
+			t.Fatalf("default XMB_REPO = %q, want %q", got, panelRepository)
+		}
 	})
 }
 
@@ -399,7 +403,8 @@ func TestAcquireUpdateSlotHardCeilingOverridesLiveness(t *testing.T) {
 // at the in-memory started-at timestamp, never at the status file's own
 // terminal state.
 func TestAcquireUpdateSlotReleasesOnTerminalStatus(t *testing.T) {
-	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	unsetPanelTestEnv(t, "XMB_DB_FOLDER", "XUI_DB_FOLDER")
+	t.Setenv("XMB_DB_FOLDER", t.TempDir())
 	resetUpdateSlot(t)
 	path := config.GetUpdateStatusFilePath()
 
@@ -419,7 +424,8 @@ func TestAcquireUpdateSlotReleasesOnTerminalStatus(t *testing.T) {
 // by some earlier, unrelated run (different runID) must not be mistaken for
 // this run finishing.
 func TestAcquireUpdateSlotIgnoresStaleUnrelatedStatus(t *testing.T) {
-	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	unsetPanelTestEnv(t, "XMB_DB_FOLDER", "XUI_DB_FOLDER")
+	t.Setenv("XMB_DB_FOLDER", t.TempDir())
 	resetUpdateSlot(t)
 	path := config.GetUpdateStatusFilePath()
 
@@ -463,7 +469,8 @@ func TestAcquireUpdateSlotConcurrency(t *testing.T) {
 }
 
 func TestGetUpdateStatus(t *testing.T) {
-	t.Setenv("XUI_DB_FOLDER", t.TempDir())
+	unsetPanelTestEnv(t, "XMB_DB_FOLDER", "XUI_DB_FOLDER")
+	t.Setenv("XMB_DB_FOLDER", t.TempDir())
 	path := config.GetUpdateStatusFilePath()
 	svc := &PanelService{}
 

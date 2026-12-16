@@ -110,6 +110,14 @@ func (s *NodeService) setAgentUpgradeState(nodeID int, state, target, errMsg str
 	}
 }
 
+func buildUpgradeAgentRequest(tag string) agentproto.UpgradeAgentRequest {
+	req := agentproto.UpgradeAgentRequest{Version: tag}
+	if customRepo, ok := config.GetCustomRepository(); ok {
+		req.Repo = customRepo
+	}
+	return req
+}
+
 func (s *NodeService) UpgradeAgent(ctx context.Context, nodeID int) (*model.Node, error) {
 	node, err := s.GetById(nodeID)
 	if err != nil {
@@ -147,7 +155,7 @@ func (s *NodeService) UpgradeAgent(ctx context.Context, nodeID int) (*model.Node
 		defer cancel()
 	}
 	var res agentproto.UpgradeAgentResult
-	callErr := hub.Call(ctx, nodeID, agentproto.MethodUpgradeAgent, agentproto.UpgradeAgentRequest{Version: tag}, &res)
+	callErr := hub.Call(ctx, nodeID, agentproto.MethodUpgradeAgent, buildUpgradeAgentRequest(tag), &res)
 	switch {
 	case callErr != nil && strings.Contains(callErr.Error(), "unsupported method"):
 		s.setAgentUpgradeState(nodeID, AgentUpgradeStateUnsupported, target, agentUpgradeUnsupportedMsg)

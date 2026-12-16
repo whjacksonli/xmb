@@ -82,9 +82,16 @@ func IsFail2banEnabled() bool {
 	return !ok || val == "true"
 }
 
-func GetRepository() string {
+func GetCustomRepository() (string, bool) {
 	repo := GetenvTrimmed("REPO")
-	if repositoryRegex.MatchString(repo) {
+	if repositoryRegex.MatchString(repo) && repo != DefaultRepository {
+		return repo, true
+	}
+	return "", false
+}
+
+func GetRepository() string {
+	if repo, ok := GetCustomRepository(); ok {
 		return repo
 	}
 	return DefaultRepository

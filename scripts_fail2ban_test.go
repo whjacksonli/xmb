@@ -92,7 +92,7 @@ func TestNativeFail2banLifecycle(t *testing.T) {
 			}
 			wantEnv := "XUI_DB_TYPE=postgres\nOTHER_KEY='value with spaces'\n"
 			if tc.wantChoice != "" {
-				wantEnv += "XMB_ENABLE_FAIL2BAN=" + tc.wantChoice + "\n"
+				wantEnv += "XMB_ENABLE_FAIL2BAN=" + tc.wantChoice + "\nXUI_ENABLE_FAIL2BAN=" + tc.wantChoice + "\n"
 			}
 			if env := readFail2banScriptState(t, dir, "env"); env != wantEnv {
 				t.Errorf("preference file = %q, want stored %s and untouched options", env, tc.wantChoice)
@@ -387,6 +387,52 @@ func TestUpgradePreservesExistingLegacyFail2banEnvFile(t *testing.T) {
 			_, statErr := os.Stat(filepath.Join(dir, "setup"))
 			if (statErr == nil) != tc.wantSetup {
 				t.Fatalf("setup present = %t, want %t", statErr == nil, tc.wantSetup)
+			}
+		})
+	}
+}
+
+func TestSetupFail2banBridgesXMBForLegacyV2010Script(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires a POSIX shell")
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("requires bash")
+	}
+
+	for _, tc := range []struct {
+		name    string
+		command string
+		want    string
+	}{
+		{name: "XMB true bridges to legacy XUI_ENABLE_FAIL2BAN", command: "XMB_ENABLE_FAIL2BAN=true setup_install", want: "set:true\n"},
+		{name: "XMB false overrides legacy XUI true", command: "XMB_ENABLE_FAIL2BAN=false XUI_ENABLE_FAIL2BAN=true setup_install", want: "set:false\n"},
+		{name: "empty XMB overrides legacy XUI true", command: "XMB_ENABLE_FAIL2BAN= XUI_ENABLE_FAIL2BAN=true setup_install", want: "set:\n"},
+		{name: "legacy XUI only passes through untouched", command: "XUI_ENABLE_FAIL2BAN=true setup_install", want: "set:true\n"},
+		{name: "unset stays unset", command: "setup_install", want: "unset\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			legacyCLI := "#!/bin/bash\nsetup_fail2ban_for_lifecycle() { :; }\nif [[ ${XUI_ENABLE_FAIL2BAN+x} ]]; then\n  printf 'set:%s\\n' \"$XUI_ENABLE_FAIL2BAN\" > \"$TEST_DIR/seen\"\nelse\n  printf 'unset\\n' > \"$TEST_DIR/seen\"\nfi\n"
+			writeFail2banFixture(t, dir, "xmb", legacyCLI)
+			wrapper := fail2banScriptFunction(t, "install.sh", "setup_fail2ban")
+			wrapper = strings.Replace(wrapper, "setup_fail2ban() {", "setup_install() {", 1)
+			wrapper = strings.ReplaceAll(wrapper, "/usr/bin/xmb", filepath.Join(dir, "xmb"))
+			driver := "yellow= plain=\n" + wrapper + "\n" + tc.command
+			cmd := exec.CommandContext(t.Context(), bash, "-c", driver)
+			for _, e := range os.Environ() {
+				if !strings.HasPrefix(e, "XUI_") && !strings.HasPrefix(e, "XMB_") && !strings.HasPrefix(e, "TEST_DIR=") {
+					cmd.Env = append(cmd.Env, e)
+				}
+			}
+			cmd.Env = append(cmd.Env, "TEST_DIR="+dir)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("shell flow: %v\n%s", err, out)
+			}
+			if got := readFail2banScriptState(t, dir, "seen"); got != tc.want {
+				t.Fatalf("legacy xmb saw %q, want %q", got, tc.want)
 			}
 		})
 	}

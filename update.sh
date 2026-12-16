@@ -135,7 +135,7 @@ xui_env_file_path() {
 }
 
 load_xui_env() {
-    local env_file
+    local env_file db_type db_dsn
     env_file="$(xui_env_file_path)"
     if [[ -r "$env_file" ]]; then
         set -a
@@ -147,6 +147,32 @@ load_xui_env() {
         # shellcheck disable=SC1091
         source "/etc/default/x-ui"
         set +a
+    fi
+    if [[ ${XMB_DB_TYPE+x} ]]; then
+        db_type="$(printf '%s' "${XMB_DB_TYPE}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        db_dsn="$(resolve_xmb_env DB_DSN)"
+        case "$db_type" in
+            postgres | postgresql | pg)
+                if [[ -n "$db_dsn" ]]; then
+                    export XUI_DB_TYPE="postgres"
+                    export XUI_DB_DSN="${db_dsn}"
+                else
+                    unset XUI_DB_TYPE XUI_DB_DSN
+                fi
+                ;;
+            *)
+                export XUI_DB_TYPE="sqlite"
+                if [[ ${XMB_DB_DSN+x} && -z "${XMB_DB_DSN}" ]]; then
+                    unset XUI_DB_DSN
+                fi
+                ;;
+        esac
+    elif [[ ${XMB_DB_DSN+x} ]]; then
+        if [[ -n "${XMB_DB_DSN}" ]]; then
+            export XUI_DB_DSN="${XMB_DB_DSN}"
+        else
+            unset XUI_DB_DSN
+        fi
     fi
 }
 
@@ -172,7 +198,13 @@ setup_fail2ban() {
         echo -e "${yellow}This release does not support the persistent IP Limit setup policy. Skipping automatic setup.${plain}"
         return 0
     fi
-    if ! /usr/bin/xmb setup-fail2ban update; then
+    local rc=0
+    if [[ ${XMB_ENABLE_FAIL2BAN+x} ]]; then
+        XUI_ENABLE_FAIL2BAN="${XMB_ENABLE_FAIL2BAN}" /usr/bin/xmb setup-fail2ban update || rc=$?
+    else
+        /usr/bin/xmb setup-fail2ban update || rc=$?
+    fi
+    if [[ $rc -ne 0 ]]; then
         echo -e "${yellow}Fail2ban setup did not finish. Use the IP Limit menu to check its configuration.${plain}"
     fi
     return 0

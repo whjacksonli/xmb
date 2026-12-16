@@ -1127,16 +1127,11 @@ config_after_install() {
                     fi
                 done
                 if [[ -n "$xui_dsn" ]]; then
-                    install -d -m 755 "$(dirname "$xui_env_file")"
-                    umask 077
-                    cat > "$xui_env_file" << EOF
-XMB_DB_TYPE=postgres
-XMB_DB_DSN=${xui_dsn}
-EOF
-                    chmod 600 "$xui_env_file"
-                    umask 022
+                    write_postgres_env_file "$xui_env_file" "$xui_dsn"
                     export XMB_DB_TYPE=postgres
                     export XMB_DB_DSN="${xui_dsn}"
+                    export XUI_DB_TYPE=postgres
+                    export XUI_DB_DSN="${xui_dsn}"
                     ensure_pg_client || echo -e "${yellow}⚠ Could not install pg_dump/pg_restore. In-panel database backup/restore will be unavailable until you install the postgresql-client package.${plain}"
                 fi
             fi
@@ -1307,6 +1302,73 @@ xui_env_file_path() {
     printf '/etc/default/xmb\n'
 }
 
+write_postgres_env_file() {
+    local envfile="$1" dsn="$2" temp prev_umask
+    if [[ -L "$envfile" ]]; then
+        envfile=$(readlink -f -- "$envfile") || return 1
+    fi
+    install -d -m 755 "$(dirname "$envfile")" || return 1
+    prev_umask=$(umask)
+    umask 077
+    temp=$(mktemp "${envfile}.XXXXXX") || {
+        umask "$prev_umask"
+        return 1
+    }
+    if [[ -e "$envfile" ]]; then
+        awk '!/^[[:space:]]*(export[[:space:]]+)?(XMB|XUI)_DB_(TYPE|DSN)=/' "$envfile" > "$temp" || {
+            rm -f -- "$temp"
+            umask "$prev_umask"
+            return 1
+        }
+    fi
+    {
+        echo "XMB_DB_TYPE=postgres"
+        echo "XMB_DB_DSN=${dsn}"
+        echo "XUI_DB_TYPE=postgres"
+        echo "XUI_DB_DSN=${dsn}"
+    } >> "$temp" || {
+        rm -f -- "$temp"
+        umask "$prev_umask"
+        return 1
+    }
+    chmod 600 "$temp" && mv -f -- "$temp" "$envfile" || {
+        rm -f -- "$temp"
+        umask "$prev_umask"
+        return 1
+    }
+    umask "$prev_umask"
+}
+
+sync_legacy_db_env_for_cli() {
+    local db_type db_dsn
+    if [[ ${XMB_DB_TYPE+x} ]]; then
+        db_type="$(printf '%s' "${XMB_DB_TYPE}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        db_dsn="$(resolve_xmb_env DB_DSN)"
+        case "$db_type" in
+            postgres | postgresql | pg)
+                if [[ -n "$db_dsn" ]]; then
+                    export XUI_DB_TYPE="postgres"
+                    export XUI_DB_DSN="${db_dsn}"
+                else
+                    unset XUI_DB_TYPE XUI_DB_DSN
+                fi
+                ;;
+            *)
+                export XUI_DB_TYPE="sqlite"
+                if [[ ${XMB_DB_DSN+x} && -z "${XMB_DB_DSN}" ]]; then
+                    unset XUI_DB_DSN
+                fi
+                ;;
+        esac
+    elif [[ ${XMB_DB_DSN+x} ]]; then
+        if [[ -n "${XMB_DB_DSN}" ]]; then
+            export XUI_DB_DSN="${XMB_DB_DSN}"
+        else
+            unset XUI_DB_DSN
+        fi
+    fi
+}
+
 load_xui_env() {
     local envfile="${1:-}"
     [[ -n "$envfile" ]] || envfile=$(xui_env_file_path)
@@ -1316,6 +1378,7 @@ load_xui_env() {
         source "$envfile"
         set +a
     fi
+    sync_legacy_db_env_for_cli
 }
 
 # Delegate only to releases that can honor and persist the administrator's choice.
@@ -1324,7 +1387,13 @@ setup_fail2ban() {
         echo -e "${yellow}This release does not support the persistent IP Limit setup policy. Skipping automatic setup.${plain}"
         return 0
     fi
-    if ! /usr/bin/xmb setup-fail2ban "${1:-install}"; then
+    local rc=0
+    if [[ ${XMB_ENABLE_FAIL2BAN+x} ]]; then
+        XUI_ENABLE_FAIL2BAN="${XMB_ENABLE_FAIL2BAN}" /usr/bin/xmb setup-fail2ban "${1:-install}" || rc=$?
+    else
+        /usr/bin/xmb setup-fail2ban "${1:-install}" || rc=$?
+    fi
+    if [[ $rc -ne 0 ]]; then
         echo -e "${yellow}Fail2ban setup did not finish. Use the IP Limit menu to check its configuration.${plain}"
     fi
     return 0

@@ -389,6 +389,7 @@ func TestGetRepositoryPrecedence(t *testing.T) {
 		{name: "primary wins on conflict", setXMB: true, xmbVal: "primaryorg/xmb-fork", setXUI: true, xuiVal: "legacyorg/xmb-mirror", want: "primaryorg/xmb-fork"},
 		{name: "empty primary uses default not legacy", setXMB: true, xmbVal: "", setXUI: true, xuiVal: "legacyorg/xmb-mirror", want: DefaultRepository},
 		{name: "invalid primary uses default not legacy", setXMB: true, xmbVal: "invalid repo", setXUI: true, xuiVal: "legacyorg/xmb-mirror", want: DefaultRepository},
+		{name: "default primary overrides legacy custom", setXMB: true, xmbVal: DefaultRepository, setXUI: true, xuiVal: "legacyorg/xmb-mirror", want: DefaultRepository},
 		{name: "invalid legacy uses default", setXUI: true, xuiVal: "bad/repo/extra", want: DefaultRepository},
 	}
 
@@ -403,6 +404,15 @@ func TestGetRepositoryPrecedence(t *testing.T) {
 			}
 			if got := GetRepository(); got != tt.want {
 				t.Fatalf("GetRepository = %q, want %q", got, tt.want)
+			}
+			gotCustom, gotOK := GetCustomRepository()
+			wantOK := tt.want != DefaultRepository
+			wantCustom := ""
+			if wantOK {
+				wantCustom = tt.want
+			}
+			if gotCustom != wantCustom || gotOK != wantOK {
+				t.Fatalf("GetCustomRepository = (%q, %t), want (%q, %t)", gotCustom, gotOK, wantCustom, wantOK)
 			}
 		})
 	}

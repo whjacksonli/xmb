@@ -2084,7 +2084,7 @@ persist_fail2ban_preference() {
         rm -f -- "$temp"
         return 1
     fi
-    if ! printf 'XMB_ENABLE_FAIL2BAN=%s\n' "$choice" >> "$temp" || ! mv -f -- "$temp" "$envfile"; then
+    if ! printf 'XMB_ENABLE_FAIL2BAN=%s\nXUI_ENABLE_FAIL2BAN=%s\n' "$choice" "$choice" >> "$temp" || ! mv -f -- "$temp" "$envfile"; then
         rm -f -- "$temp"
         return 1
     fi
@@ -2885,29 +2885,44 @@ pg_upgrade_client() {
     return 0
 }
 
-# Writes XMB_DB_TYPE/XMB_DB_DSN into the service env file, preserving other entries.
+# Writes XMB_DB_TYPE/XMB_DB_DSN (and legacy XUI_DB_* mirrors for v2.0.10 CLI/service compatibility)
+# into the service env file, preserving all other entries.
 pg_write_env() {
-    local dsn="$1" envfile temp
+    local dsn="$1" envfile temp prev_umask
     envfile="$(xui_env_file_path)"
-    install -d -m 755 "$(dirname "$envfile")"
-    temp=$(mktemp "${envfile}.XXXXXX") || return 1
+    if [[ -L "$envfile" ]]; then
+        envfile=$(readlink -f -- "$envfile") || return 1
+    fi
+    install -d -m 755 "$(dirname "$envfile")" || return 1
+    prev_umask=$(umask)
+    umask 077
+    temp=$(mktemp "${envfile}.XXXXXX") || {
+        umask "$prev_umask"
+        return 1
+    }
     if [[ -e "$envfile" ]]; then
         awk '!/^[[:space:]]*(export[[:space:]]+)?(XMB|XUI)_DB_(TYPE|DSN)=/' "$envfile" > "$temp" || {
             rm -f -- "$temp"
+            umask "$prev_umask"
             return 1
         }
     fi
     {
         echo "XMB_DB_TYPE=postgres"
         echo "XMB_DB_DSN=${dsn}"
+        echo "XUI_DB_TYPE=postgres"
+        echo "XUI_DB_DSN=${dsn}"
     } >> "$temp" || {
         rm -f -- "$temp"
+        umask "$prev_umask"
         return 1
     }
     chmod 600 "$temp" && mv -f -- "$temp" "$envfile" || {
         rm -f -- "$temp"
+        umask "$prev_umask"
         return 1
     }
+    umask "$prev_umask"
 }
 
 pg_install_server_action() {

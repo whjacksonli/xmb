@@ -324,7 +324,13 @@ func TestUpgradeFailuresAndMigrationOrdering(t *testing.T) {
 			}
 			actions := filepath.Join(dir, "actions")
 			update := strings.ReplaceAll(upgradeScriptFunction(t, "update.sh", "update_xmb"), "/usr/bin/xmb", filepath.Join(dir, "cli"))
-			source := upgradeScriptFunction(t, "update.sh", "resolve_xmb_env") + "\n" + upgradeScriptFunction(t, "update.sh", "verify_release_archive") + "\n" + upgradeScriptFunction(t, "update.sh", "config_after_update") + "\n" + upgradeScriptFunction(t, "update.sh", "migrate_legacy_xui") + "\n" + update + `
+			source := upgradeScriptFunction(t, "update.sh", "resolve_xmb_env") + "\n" +
+				upgradeScriptFunction(t, "update.sh", "verify_release_archive") + "\n" +
+				upgradeScriptFunction(t, "update.sh", "config_after_update") + "\n" +
+				upgradeScriptFunction(t, "update.sh", "migrate_legacy_xui") + "\n" +
+				upgradeScriptFunction(t, "update.sh", "_xray_version_of") + "\n" +
+				upgradeScriptFunction(t, "update.sh", "_version_gt") + "\n" +
+				upgradeScriptFunction(t, "update.sh", "_should_preserve_installed_xray") + "\n" + update + `
 _fail() { echo "$*" >&2; exit 2; }
 load_xui_env() { :; }
 setup_fail2ban() { :; }
@@ -352,7 +358,7 @@ xui_raw=https://example.invalid
 xui_stage_dir=""
 update_xmb
 `
-			out, err := runUpgradeShell(t, source, "XUI_UPDATE_TAG=dev-latest", "xui_folder="+panel, "TEST_ACTIONS="+actions, "TEST_ARCHIVE="+archive,
+			out, err := runCleanUpgradeShell(t, source, "XUI_UPDATE_TAG=dev-latest", "xui_folder="+panel, "TEST_ACTIONS="+actions, "TEST_ARCHIVE="+archive,
 				"TEST_DIGEST="+fmt.Sprintf("%x", sha256.Sum256(payload)), "TEST_DOWNLOAD_FAIL="+tc.downloadFail, "TEST_MIGRATION_EXIT="+tc.migrationExit)
 			if (err == nil) != tc.wantSuccess {
 				t.Fatalf("success=%v, want %v: %s (%v)", err == nil, tc.wantSuccess, out, err)
@@ -567,7 +573,7 @@ fi
 		}
 	})
 
-	t.Run("xmb.sh pg_write_env writes XMB keys and removes legacy DB keys", func(t *testing.T) {
+	t.Run("xmb.sh pg_write_env writes XMB and legacy XUI DB keys while preserving user entries", func(t *testing.T) {
 		envFile := filepath.Join(t.TempDir(), "xmb")
 		if err := os.WriteFile(envFile, []byte("OTHER_KEY=1\nXUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://old\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -584,9 +590,78 @@ pg_write_env "postgres://new@127.0.0.1/xmb?sslmode=disable"
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "OTHER_KEY=1\nXMB_DB_TYPE=postgres\nXMB_DB_DSN=postgres://new@127.0.0.1/xmb?sslmode=disable\n"
+		want := "OTHER_KEY=1\nXMB_DB_TYPE=postgres\nXMB_DB_DSN=postgres://new@127.0.0.1/xmb?sslmode=disable\nXUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://new@127.0.0.1/xmb?sslmode=disable\n"
 		if string(got) != want {
 			t.Fatalf("pg_write_env wrote:\n%s\nwant:\n%s", got, want)
+		}
+	})
+
+	t.Run("install.sh write_postgres_env_file preserves user entries and stays compatible with v2.0.10 CLI/service", func(t *testing.T) {
+		envFile := filepath.Join(t.TempDir(), "xmb")
+		if err := os.WriteFile(envFile, []byte("XUI_PORT=8080\nOTHER_KEY='keep me'\nXUI_DB_TYPE=sqlite\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		source := upgradeScriptFunction(t, "install.sh", "write_postgres_env_file") + `
+write_postgres_env_file "$TEST_ENV_FILE" "postgres://pguser:pgpass@127.0.0.1:5432/xui?sslmode=disable"
+unset XMB_DB_TYPE XMB_DB_DSN XUI_DB_TYPE XUI_DB_DSN
+source "$TEST_ENV_FILE"
+printf 'legacy=%s|%s\n' "${XUI_DB_TYPE:-}" "${XUI_DB_DSN:-}"
+printf 'primary=%s|%s\n' "${XMB_DB_TYPE:-}" "${XMB_DB_DSN:-}"
+`
+		out, err := runCleanUpgradeShell(t, source, "TEST_ENV_FILE="+envFile)
+		if err != nil {
+			t.Fatalf("write_postgres_env_file failed: %s (%v)", out, err)
+		}
+		wantOut := "legacy=postgres|postgres://pguser:pgpass@127.0.0.1:5432/xui?sslmode=disable\nprimary=postgres|postgres://pguser:pgpass@127.0.0.1:5432/xui?sslmode=disable\n"
+		if out != wantOut {
+			t.Fatalf("sourced output =\n%s\nwant:\n%s", out, wantOut)
+		}
+		got, err := os.ReadFile(envFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantFile := "XUI_PORT=8080\nOTHER_KEY='keep me'\nXMB_DB_TYPE=postgres\nXMB_DB_DSN=postgres://pguser:pgpass@127.0.0.1:5432/xui?sslmode=disable\nXUI_DB_TYPE=postgres\nXUI_DB_DSN=postgres://pguser:pgpass@127.0.0.1:5432/xui?sslmode=disable\n"
+		if string(got) != wantFile {
+			t.Fatalf("env file =\n%s\nwant:\n%s", got, wantFile)
+		}
+	})
+
+	t.Run("install.sh sync_legacy_db_env_for_cli bridges XMB_DB_* for v2.0.10 binary without leaking legacy DSN", func(t *testing.T) {
+		source := upgradeScriptFunction(t, "install.sh", "resolve_xmb_env") + "\n" +
+			upgradeScriptFunction(t, "install.sh", "sync_legacy_db_env_for_cli") + `
+sync_legacy_db_env_for_cli
+printf '%s|%s' "${XUI_DB_TYPE:-}" "${XUI_DB_DSN:-}"
+`
+		for _, tc := range []struct {
+			name string
+			env  []string
+			want string
+		}{
+			{
+				name: "XMB postgres with DSN bridges to XUI",
+				env:  []string{"XMB_DB_TYPE=postgres", "XMB_DB_DSN=postgres://new@127.0.0.1/xmb"},
+				want: "postgres|postgres://new@127.0.0.1/xmb",
+			},
+			{
+				name: "XMB sqlite overrides legacy XUI postgres",
+				env:  []string{"XMB_DB_TYPE=sqlite", "XMB_DB_DSN=", "XUI_DB_TYPE=postgres", "XUI_DB_DSN=postgres://old"},
+				want: "sqlite|",
+			},
+			{
+				name: "XMB postgres with empty DSN clears legacy XUI DB env instead of leaking old DSN",
+				env:  []string{"XMB_DB_TYPE=postgres", "XMB_DB_DSN=", "XUI_DB_TYPE=postgres", "XUI_DB_DSN=postgres://old"},
+				want: "|",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				out, err := runCleanUpgradeShell(t, source, tc.env...)
+				if err != nil {
+					t.Fatalf("sync_legacy_db_env_for_cli failed: %s (%v)", out, err)
+				}
+				if out != tc.want {
+					t.Fatalf("got %q, want %q", out, tc.want)
+				}
+			})
 		}
 	})
 

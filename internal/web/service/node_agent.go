@@ -46,6 +46,14 @@ func resolveAgentInstallScriptURL() string {
 	return "https://raw.githubusercontent.com/" + config.GetRepository() + "/main/install-agent.sh"
 }
 
+func buildAgentInstallCommandPrefix() string {
+	bashCmd := "sudo bash -s --"
+	if customRepo, ok := config.GetCustomRepository(); ok {
+		bashCmd = "sudo env XMB_REPO=" + shellSingleQuote(customRepo) + " bash -s --"
+	}
+	return fmt.Sprintf("curl -fsSL %s | %s", resolveAgentInstallScriptURL(), bashCmd)
+}
+
 type agentLiveTrafficEntry struct {
 	updatedAt       time.Time
 	inboundTraffics []*xray.Traffic
@@ -520,8 +528,8 @@ func (s *NodeService) buildProvisionResult(n *model.Node, plainToken string, req
 	if tok == "" {
 		tok = "<NODE_TOKEN>"
 	}
-	cmd := fmt.Sprintf("curl -fsSL %s | sudo bash -s -- --master %s --token %s",
-		resolveAgentInstallScriptURL(),
+	cmd := fmt.Sprintf("%s --master %s --token %s",
+		buildAgentInstallCommandPrefix(),
 		shellSingleQuote(primary.MasterURL),
 		shellSingleQuote(tok),
 	)

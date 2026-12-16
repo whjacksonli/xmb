@@ -129,6 +129,7 @@ type testAgentEndpointCfg struct {
 }
 
 func TestResolveAgentEndpointsAndInstallCommand(t *testing.T) {
+	unsetServiceTestEnv(t, "XMB_REPO", "XUI_REPO")
 	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
 		t.Fatalf("InitDB: %v", err)
 	}
