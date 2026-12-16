@@ -582,7 +582,6 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "tgId": {
-        "description": "Telegram user ID for notifications",
         "format": "int64",
         "type": "integer"
       },
@@ -1777,7 +1776,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "Node": {
-    "description": "Node represents a remote 3x-ui panel registered with the central panel.\nThe central panel polls each node's existing /panel/api/server/status\nendpoint over HTTP using the per-node ApiToken to populate the runtime\nstatus fields below.",
+    "description": "Node represents a managed node in the XMB cluster (local master, xmb-agent, or external entry node).",
     "properties": {
       "activeCount": {
         "example": 23,
@@ -1906,7 +1905,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "boolean"
       },
       "guid": {
-        "description": "Guid is the remote panel's stable self-identifier (its panelGuid),\nlearned from each heartbeat. It is the globally stable node identity used\nto attribute online clients/inbounds to the physical node across a chain\nof nodes (#4983); panel-local autoincrement ids don't survive a hop.\nObserved-state only — never user-edited.",
+        "description": "Guid is the node's stable self-identifier learned from handshake or local panelGuid.",
         "type": "string"
       },
       "id": {
@@ -2084,7 +2083,7 @@ export const SCHEMAS: Record<string, unknown> = {
         "type": "string"
       },
       "xrayState": {
-        "description": "XrayState and XrayError are captured from the remote node's /panel/api/server/status\nduring heartbeats. They let the central panel distinguish \"panel API reachable\"\n(status=online) from \"Xray core itself has failed on the node\" for monitoring.",
+        "description": "XrayState and XrayError record the observed Xray runtime status reported by the node.",
         "type": "string"
       },
       "xrayVersion": {
@@ -2792,7 +2791,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "Setting": {
-    "description": "Setting stores key-value configuration settings for the 3x-ui panel.",
+    "description": "Setting stores key-value configuration settings for the XMB panel.",
     "properties": {
       "id": {
         "type": "integer"
@@ -2922,7 +2921,7 @@ export const SCHEMAS: Record<string, unknown> = {
     "type": "object"
   },
   "User": {
-    "description": "User represents a user account in the 3x-ui panel.",
+    "description": "User represents a user account in the XMB panel.",
     "properties": {
       "id": {
         "type": "integer"

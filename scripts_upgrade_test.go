@@ -105,7 +105,7 @@ download_release() {
     [[ "$DOWNLOAD_FAIL" != "1" ]] || return 22
     printf '%s' "$TEST_EFFECTIVE"
 }
-xui_github=https://github.com/whjacksonli/xmb
+xmb_github=https://github.com/whjacksonli/xmb
 resolve_latest_stable_tag
 `
 				out, err := runUpgradeShell(t, source, "TEST_EFFECTIVE="+tc.effective, "DOWNLOAD_FAIL="+tc.downloadFail)
@@ -332,9 +332,9 @@ func TestUpgradeFailuresAndMigrationOrdering(t *testing.T) {
 				upgradeScriptFunction(t, "update.sh", "_version_gt") + "\n" +
 				upgradeScriptFunction(t, "update.sh", "_should_preserve_installed_xray") + "\n" + update + `
 _fail() { echo "$*" >&2; exit 2; }
-load_xui_env() { :; }
+load_xmb_env() { :; }
 setup_fail2ban() { :; }
-_install_xui_service_unit() { :; }
+_install_xmb_service_unit() { :; }
 chown() { :; }
 systemctl() { echo "systemctl $*" >> "$TEST_ACTIONS"; }
 download_release() {
@@ -352,13 +352,13 @@ download_release() {
 }
 if ! command -v sha256sum >/dev/null; then sha256sum() { shasum -a 256 "$@"; }; fi
 release=debian
-xui_repo=whjacksonli/xmb
-xui_github=https://example.invalid
-xui_raw=https://example.invalid
-xui_stage_dir=""
+xmb_repo=whjacksonli/xmb
+xmb_github=https://example.invalid
+xmb_raw=https://example.invalid
+xmb_stage_dir=""
 update_xmb
 `
-			out, err := runCleanUpgradeShell(t, source, "XUI_UPDATE_TAG=dev-latest", "xui_folder="+panel, "TEST_ACTIONS="+actions, "TEST_ARCHIVE="+archive,
+			out, err := runCleanUpgradeShell(t, source, "XUI_UPDATE_TAG=dev-latest", "xmb_folder="+panel, "TEST_ACTIONS="+actions, "TEST_ARCHIVE="+archive,
 				"TEST_DIGEST="+fmt.Sprintf("%x", sha256.Sum256(payload)), "TEST_DOWNLOAD_FAIL="+tc.downloadFail, "TEST_MIGRATION_EXIT="+tc.migrationExit)
 			if (err == nil) != tc.wantSuccess {
 				t.Fatalf("success=%v, want %v: %s (%v)", err == nil, tc.wantSuccess, out, err)
@@ -420,7 +420,7 @@ func TestMigrateLegacyXuiToXmb(t *testing.T) {
 
 			source := upgradeScriptFunction(t, scriptFile, "migrate_legacy_xui") + `
 systemctl() { :; }
-xui_service="$TEST_SYSTEMD"
+xmb_service="$TEST_SYSTEMD"
 migrate_legacy_xui "$TEST_TARGET_FOLDER"
 `
 			out, err := runUpgradeShell(
@@ -579,7 +579,7 @@ fi
 			t.Fatal(err)
 		}
 		source := upgradeScriptFunction(t, "xmb.sh", "pg_write_env") + `
-xui_env_file_path() { printf '%s\n' "$TEST_ENV_FILE"; }
+xmb_env_file_path() { printf '%s\n' "$TEST_ENV_FILE"; }
 pg_write_env "postgres://new@127.0.0.1/xmb?sslmode=disable"
 `
 		out, err := runCleanUpgradeShell(t, source, "TEST_ENV_FILE="+envFile)

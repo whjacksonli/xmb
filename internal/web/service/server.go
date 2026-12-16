@@ -889,10 +889,6 @@ func (s *ServerService) backupHost(requestHost string) string {
 	return sanitizeBackupHost(host)
 }
 
-// sanitizeBackupHost reduces a host to characters safe in a download filename
-// (the getDb handler enforces ^[a-zA-Z0-9_\-.]+$). IPv6 brackets are stripped
-// and any other character — such as the colons in an IPv6 address — becomes a
-// hyphen. Returns "x-ui" when nothing usable remains.
 func sanitizeBackupHost(host string) string {
 	host = strings.Trim(host, "[]")
 	var b strings.Builder

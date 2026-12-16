@@ -15,6 +15,7 @@ import { useTheme } from './theme';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/components/ui/utils';
 import { HttpUtil } from '@/utils';
+import { getPanelBasePath } from '@/lib/runtime-globals';
 
 const NAV_ITEMS = [
   { to: '/', label: '总览', icon: Activity, end: true },
@@ -30,8 +31,7 @@ export function TopNav({ onOpenPalette }: { onOpenPalette: () => void }) {
 
   const handleLogout = async () => {
     await HttpUtil.post('/logout', undefined, { silent: true });
-    const base = window.X_UI_BASE_PATH || '/';
-    window.location.replace(base);
+    window.location.replace(getPanelBasePath());
   };
 
   return (

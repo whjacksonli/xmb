@@ -62,7 +62,7 @@ function refreshBasePath() {
 
 function readPanelVersion() {
   try {
-    const versionFile = path.resolve(rootDir, '..', 'config', 'version');
+    const versionFile = path.resolve(rootDir, '..', 'internal', 'config', 'version');
     return fs.readFileSync(versionFile, 'utf8').trim();
   } catch (_e) {
     return '';
@@ -71,13 +71,13 @@ function readPanelVersion() {
 
 function injectBasePathPlugin() {
   return {
-    name: 'xui-inject-base-path',
+    name: 'xmb-inject-base-path',
     apply: 'serve',
     transformIndexHtml(html) {
       const basePath = refreshBasePath();
       const escaped = basePath.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
       const version = readPanelVersion().replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-      const tag = `<script>window.X_UI_BASE_PATH="${escaped}";window.X_UI_CUR_VER="${version}";</script>`;
+      const tag = `<script>window.XMB_BASE_PATH="${escaped}";window.X_UI_BASE_PATH=window.XMB_BASE_PATH;window.XMB_CUR_VER="${version}";window.X_UI_CUR_VER=window.XMB_CUR_VER;</script>`;
       return html.replace('</head>', `${tag}</head>`);
     },
   };
@@ -85,7 +85,7 @@ function injectBasePathPlugin() {
 
 function rocketLoaderOptOutPlugin() {
   return {
-    name: 'xui-rocket-loader-opt-out',
+    name: 'xmb-rocket-loader-opt-out',
     apply: 'build',
     transformIndexHtml(html) {
       return html.replaceAll('<script ', '<script data-cfasync="false" ');
@@ -164,7 +164,7 @@ export default defineConfig({
     renderBuiltUrl(filename, { hostType }) {
       if (hostType === 'js') {
         return {
-          runtime: `((window.X_UI_BASE_PATH||'/')+${JSON.stringify(filename)})`,
+          runtime: `((window.XMB_BASE_PATH||window.X_UI_BASE_PATH||'/')+${JSON.stringify(filename)})`,
         };
       }
       return undefined;

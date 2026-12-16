@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for taking the time to contribute to 3x-ui. This guide gets a development panel running locally and explains the conventions the project follows so changes land cleanly.
+Thanks for taking the time to contribute to XMB. This guide gets a development panel running locally and explains the conventions the project follows so changes land cleanly.
 
 ## Prerequisites
 
@@ -19,7 +19,7 @@ cd xmb
 
 cp .env.example .env
 
-mkdir x-ui
+mkdir xmb
 
 go mod download
 
@@ -29,7 +29,7 @@ npm run build
 cd ..
 ```
 
-`.env.example` ships with defaults that keep the database, logs, and xray binary inside the local `x-ui/` folder so nothing escapes the project directory:
+`.env.example` ships with defaults that keep the database, logs, and xray binary inside the local `xmb/` folder so nothing escapes the project directory:
 
 ```
 XMB_DEBUG=true
@@ -40,7 +40,7 @@ XMB_INIT_WEB_BASE_PATH=/
 # XMB_PORT=8080
 ```
 
-Drop the matching Xray binary (`xray-linux-amd64` on the supported target) plus `geoip.dat` and `geosite.dat` into `x-ui/`. Obtain the pinned version from [Xray-core releases](https://github.com/XTLS/Xray-core/releases); do not add IR/RU databases.
+Drop the matching Xray binary (`xray-linux-amd64` on the supported target) plus `geoip.dat` and `geosite.dat` into `xmb/`. Obtain the pinned version from [Xray-core releases](https://github.com/XTLS/Xray-core/releases); do not add IR/RU databases.
 
 ## Running
 
@@ -52,7 +52,7 @@ Open [http://localhost:2053](http://localhost:2053). A new database gets random 
 
 ### Inside VS Code
 
-The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3x-ui (Debug)** for the default SQLite setup, and **Run 3x-ui (Postgres)** which points `XMB_DB_TYPE`/`XMB_DB_DSN` (with legacy `XUI_*` fallback) at a local PostgreSQL. The Postgres profile also prepends the PostgreSQL `bin` to `PATH` so the panel can find `pg_dump`/`pg_restore` (the `postgresql-client` tools used for DB backup/restore) — adjust the DSN and that path to your machine:
+The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run XMB (Debug)** for the default SQLite setup, and **Run XMB (Postgres)** which points `XMB_DB_TYPE`/`XMB_DB_DSN` (with legacy `XUI_*` fallback) at a local PostgreSQL. Adjust the DSN to match your local machine:
 
 ```jsonc
 {
@@ -60,7 +60,7 @@ The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run 3x-ui (Debug)",
+      "name": "Run XMB (Debug)",
       "type": "go",
       "request": "launch",
       "mode": "auto",
@@ -68,14 +68,14 @@ The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3
       "cwd": "${workspaceFolder}",
       "env": {
         "XMB_DEBUG": "true",
-        "XMB_DB_FOLDER": "x-ui",
-        "XMB_LOG_FOLDER": "x-ui",
-        "XMB_BIN_FOLDER": "x-ui"
+        "XMB_DB_FOLDER": "xmb",
+        "XMB_LOG_FOLDER": "xmb",
+        "XMB_BIN_FOLDER": "xmb"
       },
       "console": "integratedTerminal"
     },
     {
-      "name": "Run 3x-ui (Postgres)",
+      "name": "Run XMB (Postgres)",
       "type": "go",
       "request": "launch",
       "mode": "auto",
@@ -83,11 +83,10 @@ The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3
       "cwd": "${workspaceFolder}",
       "env": {
         "XMB_DEBUG": "true",
-        "XMB_LOG_FOLDER": "x-ui",
-        "XMB_BIN_FOLDER": "x-ui",
+        "XMB_LOG_FOLDER": "xmb",
+        "XMB_BIN_FOLDER": "xmb",
         "XMB_DB_TYPE": "postgres",
-        "XMB_DB_DSN": "postgres://xui:xuipass@127.0.0.1:5432/xui?sslmode=disable",
-        "PATH": "C:\\Program Files\\PostgreSQL\\18\\bin;${env:PATH}"
+        "XMB_DB_DSN": "postgres://xui:xuipass@127.0.0.1:5432/xui?sslmode=disable"
       },
       "console": "integratedTerminal"
     }
@@ -97,13 +96,13 @@ The repo checks in two VS Code launch profiles in `.vscode/launch.json`: **Run 3
 
 ## Working on the frontend
 
-The panel UI is a **React 19 + Ant Design 6 + TypeScript** app under `frontend/`, built with Vite 8. The sections below cover the architecture, the conventions, and the two dev workflows.
+The panel UI is a **React 19 + Tailwind CSS v4 + Radix UI (shadcn/ui) + TypeScript** app under `frontend/`, built with Vite. The sections below cover the architecture, the conventions, and the dev workflows.
 
 ### Architecture
 
 The frontend ships **two Vite bundles**, each emitted into `internal/web/dist/` and embedded into the Go binary at compile time via `embed.FS`:
 
-- **`index.html`** — the admin panel, a **single-page app**. `src/main.tsx` mounts a `react-router` `createBrowserRouter` (see `src/routes.tsx`) under the `/panel` basename; the inbound, client, outbound, routing, settings, and Xray routes are lazy-loaded inside a shared `PanelLayout` (sidebar + header + `<Outlet>`).
+- **`index.html`** — the admin panel, a **single-page app**. `src/main.tsx` mounts a `react-router` `createBrowserRouter` (see `src/app/router.tsx`) under the `/panel` basename; routes (overview, topology, nodes, node detail, forwards, users, settings) are lazy-loaded inside `AppLayout` (top navigation + `<Outlet>`).
 - **`login.html`** — the login + 2FA screen (`src/entries/login.tsx`), a standalone bundle.
 
 Panel navigation happens client-side through React Router, and per-route code is lazy-split so the initial panel load stays small. `login` stays a separate document because it is reached without an authenticated panel session.
@@ -111,14 +110,14 @@ Panel navigation happens client-side through React Router, and per-route code is
 ### State and data flow
 
 - **Server state via TanStack Query.** API reads go through `@tanstack/react-query` (`QueryProvider` in `src/main.tsx`, keys in `src/api/queryKeys.ts`); responses are cached and invalidated on mutation rather than blindly re-fetched, and WebSocket pushes feed back into the cache via `src/api/websocketBridge.ts`.
-- **Local UI state stays in the page** (`useState`); shared concerns go through contexts and hooks in `src/hooks/` (`useTheme`, `useWebSocket`, `useClients`, `useDatepicker`, …). Prefer extending an existing hook over introducing a new global.
-- **Zod is the single source of truth.** Schemas in `src/schemas/` define the xray config model; every API response is parsed through them, every form field validates against them, and TypeScript types are inferred with `z.infer` — never hand-written. Go-side types are mirrored into `src/generated/` by `npm run gen:zod` (do not hand-edit that folder).
-- **xray domain logic** — link generation, protocol defaults, form ⇄ wire adapters — lives as pure functions in `src/lib/xray/`. `src/models/` keeps only thin legacy types still being migrated onto schemas.
-- **HTTP** goes through `HttpUtil` in `src/utils/index.ts`, a thin `fetch` wrapper that handles CSRF, response toasts, and a `silent: true` opt-out for bulk operations that would otherwise spam toasts. The `fetch` setup itself (base path, CSRF, 401/403 handling) lives in `src/api/http-init.ts`.
+- **Local UI state stays in the page** (`useState`); shared concerns go through contexts and hooks under `src/app/` and `src/api/queries/`. Prefer extending an existing hook over introducing a new global.
+- **Zod is the single source of truth.** Schemas in `src/schemas/` define the xray config model; every API response is parsed through them, every form field validates against them, and TypeScript types are inferred with `z.infer` — never hand-written. Go-side types are mirrored into `src/generated/` by `npm run gen` (do not hand-edit that folder).
+- **xray domain logic** — link generation, protocol defaults, form ⇄ wire adapters — lives as pure functions in `src/lib/xray/`.
+- **HTTP** goes through `HttpUtil` in `src/utils/index.ts`, a thin `fetch` wrapper that handles CSRF, response toasts, and a `silent: true` opt-out for bulk operations that would otherwise spam toasts. The `fetch` setup itself (base path via `XMB_BASE_PATH` with `X_UI_BASE_PATH` fallback, CSRF, 401/403 handling) lives in `src/api/http-init.ts`.
 
-### i18n
+### Language
 
-Locale strings live in `internal/web/translation/<locale>.json`, **not** under `frontend/`. The Go binary embeds the same JSON and serves it to both backend templates and `react-i18next` (initialized in `src/i18n/react.ts`). When a new English key is added it must also land in **every** non-English locale — missing keys do not break the build, they just render the raw key in the UI.
+The XMB UI is Simplified Chinese only. Frontend copy is written directly in Chinese without an i18n framework; the backend retains `internal/web/translation/zh-CN.json` solely for server response messages.
 
 ### Dev workflows
 
@@ -126,9 +125,8 @@ Locale strings live in `internal/web/translation/<locale>.json`, **not** under `
 |------|---------|
 | Iterate on UI changes with HMR | `cd frontend && npm run dev` (Vite on `:5173`, proxies `/panel/*` and the WebSocket to the Go panel on `:2053`). Start the Go panel first. |
 | Verify what end users actually see | `cd frontend && npm run build`, then `go run .`. The Go binary serves the built bundle — embedded in release mode, off disk in debug mode. |
-| Develop/preview a reusable component in isolation | `cd frontend && npm run storybook` (Storybook workbench + autodocs on `:6006`). |
 
-The Vite dev proxy serves the admin SPA for any `/panel/*` URL — `bypassMigratedRoute` in `vite.config.js` rewrites those requests to `index.html` and lets React Router take over — while forwarding `/panel/api/*`, `/panel/api/setting/*`, `/panel/api/xray/*`, and the WebSocket to the Go panel. Because routing is now client-side, new panel routes need no proxy or allowlist changes.
+The Vite dev proxy serves the admin SPA for any `/panel/*` URL — `bypassMigratedRoute` in `vite.config.js` rewrites those requests to `index.html` and lets React Router take over — while forwarding `/panel/api/*`, `/panel/csrf-token`, and the WebSocket to the Go panel. Because routing is now client-side, new panel routes need no proxy or allowlist changes.
 
 > **`XMB_DEBUG=true` (or `XUI_DEBUG=true`) gotcha** — in debug mode the panel serves HTML from the embedded FS (frozen at the last `go build` / `go run`) but JS/CSS off disk. Re-running `npm run build` without restarting Go leaves the embedded HTML pointing at the *old* hashed asset names, producing a blank page with 404s in the console. Always restart `go run .` after a frontend rebuild.
 
@@ -136,24 +134,22 @@ The Vite dev proxy serves the admin SPA for any `/panel/*` URL — `bypassMigrat
 
 Most new screens are **admin-panel routes** and need no new HTML or Vite entry:
 
-1. Create the page component under `src/pages/<page>/<Page>.tsx` (kebab-case folder, PascalCase component).
-2. Register it in `src/routes.tsx` under the `/panel` tree (lazy-import it like the others).
-3. Add a sidebar link in `src/layouts/AppSidebar.tsx` if it should be reachable from the nav.
+1. Create the page component under `src/features/<area>/<Page>.tsx`.
+2. Register it in `src/app/router.tsx` under the `/panel` tree (lazy-import it like the others).
+3. Add a navigation link in `src/app/TopNav.tsx` if it should be reachable from the top bar.
 
 Only a genuinely **standalone bundle** (like `login`, reachable without the panel shell) needs the full entry treatment: add `frontend/<page>.html`, a `src/entries/<page>.tsx` bootstrap, register it in `rollupOptions.input` inside `vite.config.js`, and wire a Go controller route that calls `serveDistPage(c, "<page>.html")` to serve the embedded HTML in production.
 
 ### Conventions
 
 - **TypeScript strict mode** — all new code in `.ts` / `.tsx`. Run `npm run typecheck` (`tsc --noEmit`) before pushing. The path alias `@/*` resolves to `src/*`.
-- **Ant Design 6** is the only UI kit — no Tailwind, no shadcn. A previous attempt to migrate was rolled back. Small, targeted UX tweaks beat sweeping rewrites; raise broader visual changes for discussion before implementing.
+- **Tailwind CSS v4 + Radix UI (shadcn/ui)** — reusable primitives live in `frontend/src/components/ui/` and XMB domain components live in `frontend/src/components/xmb/`.
 - **Function components + hooks** everywhere. No class components.
-- **No `//` line comments** in committed JS/TS/Vue/Go. HTML `<!-- ... -->` is fine for template structure. Names should carry the meaning; rename rather than annotate. Comments are reserved for the *why*, and only when the reason is surprising.
-- **Persian and Arabic users are first-class.** When writing Persian text in toasts or labels, isolate code identifiers on their own lines so RTL reading flows. (Full RTL layout is not currently wired through AntD `ConfigProvider direction` — only the Jalali date picker is RTL-aware — so treat RTL as an open area, not a solved one.)
-- **Schemas over `any`.** New config shapes go in `src/schemas/`; `@typescript-eslint/no-explicit-any` is an error and production schemas use no `.loose()`. Validate form fields with `antdRule(Schema.shape.field, t)` rather than inline `z.string()` in rules.
-- **Keep generated contracts current.** Changes to Go request or response entities must be followed by `npm run gen:zod` and a review of `src/generated/`.
-- **Do not break link generation.** Share-link logic lives in `src/lib/xray/` (`inbound-link.ts`, `outbound-link-parser.ts`, …) and is round-tripped by the golden fixture suite — run `npm run test` after any change to URL generation, defaults, or TLS/Reality handling, and regenerate snapshots (`npx vitest run -u`) only for intentional changes. Two runtime paths consume it: the **inbounds page** and the **clients page** subscription links (`/panel/api/clients/subLinks/:subId` → backend `GetSubs`); exercise both.
+- **No `//` line comments** in committed JS/TS/Go. HTML `<!-- ... -->` is fine for template structure. Names should carry the meaning; rename rather than annotate.
+- **Schemas over `any`.** New config shapes go in `src/schemas/`; `@typescript-eslint/no-explicit-any` is an error and production schemas use no `.loose()`.
+- **Keep generated contracts current.** Changes to Go request or response entities must be followed by `npm run gen` and a review of `src/generated/`.
+- **Do not break link generation.** Share-link logic lives in `src/lib/xray/` (`inbound-link.ts`, `outbound-link-parser.ts`, …) and is round-tripped by the golden fixture suite — run `npm run test` after any change to URL generation, defaults, or TLS/Reality handling, and regenerate snapshots (`npx vitest run -u`) only for intentional changes.
 - **Vite is pinned to an exact version** (no `^`) in `frontend/package.json` — read the live version there rather than trusting a number quoted here — so local, CI, and release builds resolve identically. Bump it deliberately and verify both `npm run dev` and `npm run build` afterward.
-- **Reusable components are documented in Storybook.** When you add or change a component in `frontend/src/components/`, add or update its co-located `<Component>.stories.tsx` (`tags: ['autodocs']`), documenting props via `argTypes` / `parameters.docs` string metadata rather than JSDoc. CI compile-checks every story via `npm run build-storybook` and runs each story as a headless-browser test via `@storybook/addon-vitest` (`npm run test`, needs `npx playwright install chromium`); run `npm run storybook` to preview locally.
 
 ### Project layout
 
@@ -167,36 +163,31 @@ frontend/
 ├── vitest.config.ts
 └── src/
     ├── main.tsx           — admin SPA bootstrap (router + providers)
-    ├── routes.tsx         — react-router routes mounted under /panel
+    ├── app/               — router, TopNav, AppLayout, theme provider
     ├── entries/           — bootstrap for standalone bundles such as login
-    ├── layouts/           — PanelLayout + AppSidebar
-    ├── pages/             — retained panel routes plus the login page
-    ├── components/        — cross-page React components
-    ├── hooks/             — reusable hooks (useTheme, useWebSocket, useClients, useDatepicker, …)
+    ├── features/          — overview, topology, nodes, forwards, users, settings, auth
+    ├── components/        — ui/ (shadcn/Radix) and xmb/ (domain components)
     ├── api/               — fetch client + CSRF handling, TanStack Query provider/keys, WebSocket client
-    ├── i18n/              — react-i18next bootstrap (JSON lives in internal/web/translation/)
-    ├── lib/xray/          — pure xray logic: link generation, defaults, form ⇄ wire adapters
+    ├── lib/               — runtime globals, client share links, xray pure logic
     ├── schemas/           — Zod source of truth for the xray config model
     ├── generated/         — code-generated Zod + TS types from Go (do not hand-edit)
-    ├── models/            — thin legacy types still being migrated
-    ├── styles/            — shared CSS (page-cards, …)
+    ├── styles/            — Tailwind CSS v4 tokens and global styles
     ├── test/              — Vitest specs + golden fixtures
     └── utils/             — HttpUtil, ClipboardManager, SizeFormatter, …
 ```
-
-For deeper notes on the frontend toolchain see [`frontend/README.md`](frontend/README.md).
 
 ## Project layout
 
 | Path | Contents |
 |------|----------|
 | `main.go` | Process entry point, CLI subcommands, signal handling |
+| `cmd/xmb-agent/` | Lightweight managed-node agent daemon |
 | `internal/web/` | Gin HTTP server, controllers, services, embedded frontend assets |
-| `frontend/` | React + Ant Design 6 + TypeScript source for the panel UI |
+| `frontend/` | React 19 + Tailwind CSS v4 + Radix UI + TypeScript source for the panel UI |
 | `internal/database/` | GORM models, migrations, seeders (SQLite / PostgreSQL) |
 | `internal/xray/` | Xray-core process lifecycle and gRPC API client |
 | `internal/config/` | Environment-variable helpers, paths, defaults |
-| `x-ui/` | **Runtime data** — db, logs, xray binary, geo files (gitignored) |
+| `xmb/` | **Runtime data** — db, logs, xray binary, geo files (gitignored) |
 
 ## Testing
 
@@ -238,7 +229,7 @@ This fork runs mutation testing manually on demand rather than on a nightly CI s
 
 ### CI
 
-`.github/workflows/ci.yml` runs per PR: `go-test` (with `-shuffle -count=1`), a `race` job (`-race -shuffle -count=1`), a `fuzz-smoke` job on the critical parsers, and the frontend `typecheck`/`lint`/`test`/`build`/`build-storybook`. Snapshots are regression guards — regenerate them (`npx vitest run -u`) only for intentional output changes, never to make a red test green.
+.github/workflows/ci.yml runs per PR: `go-test` (with `-shuffle -count=1`), a `race` job (`-race -shuffle -count=1`), `postgres-durable-first`, `codegen`, `govulncheck`, `golangci`, a `fuzz-smoke` job on the critical parsers, and the frontend `lint`/`typecheck`/`test`/`build`. Snapshots are regression guards — regenerate them (`npx vitest run -u`) only for intentional output changes, never to make a red test green.
 
 ## Sending a pull request
 
@@ -247,7 +238,7 @@ This fork runs mutation testing manually on demand rather than on a nightly CI s
 3. Run the relevant checks before pushing:
    - `go build ./...`
    - `go test ./...` (when Go code changed)
-   - `cd frontend && npm run typecheck && npm run lint && npm run test && npm run build && npm run build-storybook` (when the frontend changed; CI runs this same set on every PR via `.github/workflows/ci.yml`)
+   - `cd frontend && npm run typecheck && npm run lint && npm run test && npm run build` (when the frontend changed; CI runs this same set on every PR via `.github/workflows/ci.yml`)
 4. Commit messages follow the existing pattern in `git log` — `<area>: short imperative summary`, then a body explaining the *why*. Conventional-commit prefixes (`feat`, `fix`, `refactor`, `chore`, `style`, `docs`) are encouraged.
 5. Open the PR against `main` with a brief description of what changed and how to test it.
 
@@ -260,7 +251,7 @@ All runtime environment variables prefer `XMB_*` and fall back to legacy `XUI_*`
 | `XMB_DEBUG` | `XUI_DEBUG` | `false` | Verbose logs + Gin debug mode + serve `/assets` from disk |
 | `XMB_LOG_LEVEL` | `XUI_LOG_LEVEL` | `info` | `debug` / `info` / `notice` / `warning` / `error` |
 | `XMB_DB_FOLDER` | `XUI_DB_FOLDER` | platform default | Where `xmb.db` lives |
-| `XMB_LOG_FOLDER` | `XUI_LOG_FOLDER` | platform default | Where `3xui.log` lives |
+| `XMB_LOG_FOLDER` | `XUI_LOG_FOLDER` | platform default | Where `xmb.log` lives |
 | `XMB_BIN_FOLDER` | `XUI_BIN_FOLDER` | `bin` | Where the xray binary, geo files, and xray `config.json` live |
 | `XMB_INIT_WEB_BASE_PATH` | `XUI_INIT_WEB_BASE_PATH` | `/` | The initial URI path for the web panel |
 | `XMB_PORT` | `XUI_PORT` | persisted `webPort` | Runtime-only web panel listener port override (`1` through `65535`) |
@@ -277,4 +268,4 @@ also produce a warning. Only native Linux amd64 installations are distributed.
 
 - Bug reports and feature requests: [GitHub Issues](https://github.com/whjacksonli/xmb/issues)
 
-Before filing a bug, include the OS, Go version, panel version (`/panel/api/server/status` or the dashboard footer), and the relevant excerpt from `x-ui/3xui.log`.
+Before filing a bug, include the OS, Go version, panel version (`xmb -v` or Settings → System), and the relevant excerpt from `xmb/xmb.log`.

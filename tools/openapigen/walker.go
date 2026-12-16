@@ -85,8 +85,13 @@ func collectDoc(group ...*ast.CommentGroup) string {
 			continue
 		}
 		for _, c := range g.List {
-			line := strings.TrimPrefix(c.Text, "// ")
-			line = strings.TrimPrefix(line, "//")
+			line := c.Text
+			if strings.HasPrefix(line, "/*") && strings.HasSuffix(line, "*/") {
+				line = strings.TrimSuffix(strings.TrimPrefix(line, "/*"), "*/")
+			} else {
+				line = strings.TrimPrefix(line, "// ")
+				line = strings.TrimPrefix(line, "//")
+			}
 			b.WriteString(strings.TrimSpace(line))
 			b.WriteByte('\n')
 		}

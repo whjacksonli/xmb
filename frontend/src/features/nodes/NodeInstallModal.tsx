@@ -9,6 +9,7 @@ import {
   type AgentNodeProvisionResult,
 } from '@/generated/zod';
 import { ClipboardManager, HttpUtil } from '@/utils';
+import { getPanelBasePathPrefix } from '@/lib/runtime-globals';
 import { getMessage } from '@/utils/messageBus';
 import { parseMsg } from '@/utils/zodValidate';
 
@@ -46,8 +47,7 @@ function SettingsNavButton({ onNavigate }: { onNavigate: () => void }) {
         size="sm"
         onClick={() => {
           onNavigate();
-          const base = (window.X_UI_BASE_PATH || '/').replace(/\/+$/, '');
-          window.location.assign(`${base}/panel/settings`);
+          window.location.assign(`${getPanelBasePathPrefix()}/panel/settings`);
         }}
       >
         <Settings className="h-3.5 w-3.5" />

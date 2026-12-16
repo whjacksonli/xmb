@@ -24,6 +24,7 @@ import { buildClientSubUrl } from '@/lib/clients/share-links';
 import { AllSettingSchema } from '@/schemas/setting';
 import { TotpCodeSchema } from '@/schemas/login';
 import { ClipboardManager, HttpUtil, IntlUtil, PromiseUtil, RandomUtil } from '@/utils';
+import { getPanelBasePath, getPanelBasePathPrefix } from '@/lib/runtime-globals';
 import { getMessage } from '@/utils/messageBus';
 import { parseMsg } from '@/utils/zodValidate';
 import { Badge } from '@/components/ui/badge';
@@ -123,7 +124,7 @@ export default function SettingsPage() {
       const msg = await HttpUtil.post('/panel/api/setting/updateUser', creds);
       if (msg.success) {
         await HttpUtil.post('/logout', undefined, { silent: true });
-        window.location.replace(window.X_UI_BASE_PATH || '/');
+        window.location.replace(getPanelBasePath());
       }
     } finally {
       setUpdatingCreds(false);
@@ -221,8 +222,7 @@ export default function SettingsPage() {
   };
 
   const handleExportDb = () => {
-    const base = (window.X_UI_BASE_PATH || '/').replace(/\/+$/, '');
-    window.open(`${base}/panel/api/server/getDb`, '_blank', 'noopener,noreferrer');
+    window.open(`${getPanelBasePathPrefix()}/panel/api/server/getDb`, '_blank', 'noopener,noreferrer');
   };
 
   const handleImportDb = async (e: ChangeEvent<HTMLInputElement>) => {

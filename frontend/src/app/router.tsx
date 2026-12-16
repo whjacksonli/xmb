@@ -1,6 +1,7 @@
 import { lazy, Suspense, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router-dom';
 import { AppLayout } from './AppLayout';
+import { getPanelBasePathPrefix } from '@/lib/runtime-globals';
 
 const OverviewPage = lazy(() => import('@/features/overview/OverviewPage'));
 const TopologyPage = lazy(() => import('@/features/topology/TopologyPage'));
@@ -45,9 +46,7 @@ const routes: RouteObject[] = [
 ];
 
 function computeBasename(): string {
-  const raw = (typeof window !== 'undefined' && window.X_UI_BASE_PATH) || '/';
-  const trimmed = raw.replace(/\/+$/, '');
-  return `${trimmed}/panel`;
+  return `${getPanelBasePathPrefix()}/panel`;
 }
 
 export const router = createBrowserRouter(routes, {

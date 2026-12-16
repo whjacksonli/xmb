@@ -20,19 +20,6 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// migrationModels is the FK-aware order in which tables are created and copied
-// during `x-ui migrate-db --dsn` (SQLite → PostgreSQL data migration) and in
-// related tests.
-//
-// TestMigrationModelsMatchPanelModels fails when the two lists drift apart.
-// This list is used for:
-//   - Creating the destination schema during cross-DB migration
-//   - Truncating tables
-//   - Copying data row-by-row
-//   - Resyncing Postgres sequences after bulk insert
-//
-// DumpSQLite / RestoreSQLite are schema-introspective (they read sqlite_master)
-// so they do not need manual updates.
 func migrationModels() []any {
 	return []any{
 		&model.User{},

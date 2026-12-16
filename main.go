@@ -1,5 +1,3 @@
-// Package main is the entry point for the 3x-ui web panel application.
-// It initializes the database, web server, and handles command-line operations for managing the panel.
 package main
 
 import (
@@ -31,7 +29,6 @@ import (
 	"github.com/op/go-logging"
 )
 
-// runWebServer initializes and starts the web server for the 3x-ui panel.
 func runWebServer() {
 	log.Printf("Starting %v %v", config.GetName(), config.GetPanelVersion())
 
@@ -392,7 +389,6 @@ func GetApiToken(getApiToken bool) {
 	fmt.Println("apiToken:", created.Token)
 }
 
-// migrateDb performs database migration operations for the 3x-ui panel.
 func migrateDb() {
 	inboundService := service.InboundService{}
 
@@ -406,10 +402,6 @@ func migrateDb() {
 	fmt.Println("Migration done!")
 }
 
-// loadServiceEnvFile loads the systemd EnvironmentFile so CLI subcommands like
-// "x-ui setting" hit the same database backend as the panel. godotenv.Load does
-// not override variables already in the environment, so it is a no-op for the
-// systemd-managed service.
 func loadServiceEnvFile() {
 	for _, path := range config.GetEnvFilePaths() {
 		if _, err := os.Stat(path); err != nil {
@@ -422,8 +414,6 @@ func loadServiceEnvFile() {
 	}
 }
 
-// main is the entry point of the 3x-ui application.
-// It parses command-line arguments to run the web server, migrate database, or update settings.
 func main() {
 	loadServiceEnvFile()
 

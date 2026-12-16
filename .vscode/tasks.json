@@ -8,7 +8,7 @@
       "args": [
         "build",
         "-o",
-        "bin/3x-ui.exe",
+        "bin/xmb",
         "./main.go"
       ],
       "options": {

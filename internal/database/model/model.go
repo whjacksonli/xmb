@@ -1,4 +1,3 @@
-// Package model defines the database models and data structures used by the 3x-ui panel.
 package model
 
 import (
@@ -24,7 +23,7 @@ const (
 	Hysteria    Protocol = "hysteria"
 )
 
-// User represents a user account in the 3x-ui panel.
+/* User represents a user account in the XMB panel. */
 type User struct {
 	Id         int    `json:"id" gorm:"primaryKey;autoIncrement"`
 	Username   string `json:"username"`
@@ -471,17 +470,14 @@ func HealShadowsocksClientMethods(settings string) (string, bool) {
 	return string(out), true
 }
 
-// Setting stores key-value configuration settings for the 3x-ui panel.
+/* Setting stores key-value configuration settings for the XMB panel. */
 type Setting struct {
 	Id    int    `json:"id" form:"id" gorm:"primaryKey;autoIncrement"`
 	Key   string `json:"key" form:"key" gorm:"index:idx_settings_key"`
 	Value string `json:"value" form:"value"`
 }
 
-// Node represents a remote 3x-ui panel registered with the central panel.
-// The central panel polls each node's existing /panel/api/server/status
-// endpoint over HTTP using the per-node ApiToken to populate the runtime
-// status fields below.
+/* Node represents a managed node in the XMB cluster (local master, xmb-agent, or external entry node). */
 type Node struct {
 	Id                  int      `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
 	Name                string   `json:"name" form:"name" gorm:"uniqueIndex" validate:"required" example:"de-fra-1"`
@@ -535,11 +531,7 @@ type Node struct {
 	EndpointSyncState   string   `json:"endpointSyncState,omitempty" gorm:"column:endpoint_sync_state"`
 	EndpointSyncError   string   `json:"endpointSyncError,omitempty" gorm:"column:endpoint_sync_error"`
 
-	// Guid is the remote panel's stable self-identifier (its panelGuid),
-	// learned from each heartbeat. It is the globally stable node identity used
-	// to attribute online clients/inbounds to the physical node across a chain
-	// of nodes (#4983); panel-local autoincrement ids don't survive a hop.
-	// Observed-state only — never user-edited.
+	/* Guid is the node's stable self-identifier learned from handshake or local panelGuid. */
 	Guid string `json:"guid" gorm:"column:guid;index"`
 
 	// Heartbeat-updated fields. UpdatedAt advances on every probe even when
@@ -559,9 +551,7 @@ type Node struct {
 	NetDown         uint64  `json:"-" gorm:"column:net_down"`
 	LastError       string  `json:"lastError"`
 
-	// XrayState and XrayError are captured from the remote node's /panel/api/server/status
-	// during heartbeats. They let the central panel distinguish "panel API reachable"
-	// (status=online) from "Xray core itself has failed on the node" for monitoring.
+	/* XrayState and XrayError record the observed Xray runtime status reported by the node. */
 	XrayState string `json:"xrayState" gorm:"column:xray_state"`
 	XrayError string `json:"xrayError" gorm:"column:xray_error"`
 
@@ -835,7 +825,7 @@ type Client struct {
 	TotalGB      int64          `json:"totalGB" form:"totalGB"`       // Total traffic limit in GB
 	ExpiryTime   int64          `json:"expiryTime" form:"expiryTime"` // Expiration timestamp
 	Enable       bool           `json:"enable" form:"enable"`         // Whether the client is enabled
-	TgID         int64          `json:"tgId" form:"tgId"`             // Telegram user ID for notifications
+	TgID         int64          `json:"tgId" form:"tgId"`
 	SubID        string         `json:"subId" form:"subId"`           // Subscription identifier
 	Group        string         `json:"group,omitempty" form:"group"` // Logical grouping label
 	Comment      string         `json:"comment" form:"comment"`       // Client comment

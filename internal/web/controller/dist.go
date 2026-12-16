@@ -63,11 +63,12 @@ func serveDistPage(c *gin.Context, name string) {
 		nonceAttr = ` nonce="` + htmlpkg.EscapeString(nonce) + `"`
 		body = bytes.Replace(body, []byte("<script>"), []byte("<script"+nonceAttr+">"), 1)
 	}
-	script := `<script data-cfasync="false"` + nonceAttr + `>window.X_UI_BASE_PATH="` + escapedBase + `"`
+	script := `<script data-cfasync="false"` + nonceAttr + `>window.XMB_BASE_PATH="` + escapedBase + `";window.X_UI_BASE_PATH=window.XMB_BASE_PATH`
 	if name != "login.html" {
 		escapedVer := jsEscape.Replace(config.GetPanelVersion())
-		script += `;window.X_UI_CUR_VER="` + escapedVer + `"`
-		script += `;window.X_UI_DB_TYPE="` + config.GetDBKind() + `"`
+		dbType := config.GetDBKind()
+		script += `;window.XMB_CUR_VER="` + escapedVer + `";window.X_UI_CUR_VER=window.XMB_CUR_VER`
+		script += `;window.XMB_DB_TYPE="` + dbType + `";window.X_UI_DB_TYPE=window.XMB_DB_TYPE`
 	}
 	script += `;</script>`
 	inject := []byte(script)

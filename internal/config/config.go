@@ -1,5 +1,3 @@
-// Package config provides configuration management utilities for the 3x-ui panel,
-// including version information, logging levels, database paths, and environment variable handling.
 package config
 
 import (
@@ -41,15 +39,10 @@ const (
 	Error   LogLevel = "error"
 )
 
-// GetBaseVersion returns the raw embedded release version of the 3x-ui panel
-// (e.g. "3.4.0"). This is the panel's own version, not the Xray version. For the
-// version a panel advertises/displays (which adds a "dev+<sha>" label on dev
-// builds), use GetPanelVersion.
 func GetBaseVersion() string {
 	return strings.TrimSpace(version)
 }
 
-// GetName returns the name of the 3x-ui application.
 func GetName() string {
 	return strings.TrimSpace(name)
 }
@@ -159,10 +152,6 @@ func GetDBPath() string {
 	return fmt.Sprintf("%s/%s.db", GetDBFolderPath(), GetName())
 }
 
-// GetUpdateStatusFilePath returns the path to the panel self-update status
-// file update.sh writes on completion. It lives beside the database, outside
-// XUI_MAIN_FOLDER, so it survives an update regardless of what happens to
-// that folder.
 func GetUpdateStatusFilePath() string {
 	return filepath.Join(GetDBFolderPath(), "update-status.json")
 }

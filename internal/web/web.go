@@ -1,5 +1,3 @@
-// Package web provides the main web server implementation for the 3x-ui panel,
-// including HTTP/HTTPS serving, routing, templates, and background job scheduling.
 package web
 
 import (
@@ -107,13 +105,12 @@ func EmbeddedDist() embed.FS {
 	return distFS
 }
 
-// Server represents the main web server for the 3x-ui panel with controllers, services, and scheduled jobs.
 type Server struct {
 	httpServer *http.Server
 	listener   net.Listener
 
 	index   *controller.IndexController
-	panel   *controller.XUIController
+	panel   *controller.PanelController
 	api     *controller.APIController
 	ws      *controller.WebSocketController
 	agentWS *controller.AgentWSController
@@ -267,7 +264,7 @@ func (s *Server) initRouter() (*gin.Engine, error) {
 	g := engine.Group(basePath)
 
 	s.index = controller.NewIndexController(g)
-	s.panel = controller.NewXUIController(g)
+	s.panel = controller.NewPanelController(g)
 	s.api = controller.NewAPIController(g)
 
 	// Initialize WebSocket hub

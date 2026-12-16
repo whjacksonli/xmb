@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { KeyRound, Lock, Moon, ShieldCheck, Sun, User } from 'lucide-react';
 import { HttpUtil } from '@/utils';
+import { getPanelBasePathPrefix } from '@/lib/runtime-globals';
 import { useTheme } from '@/app/theme';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -57,8 +58,7 @@ export default function LoginPage() {
       try {
         const msg = await HttpUtil.post('/login', values);
         if (msg.success) {
-          const basePath = window.X_UI_BASE_PATH || '/';
-          window.location.href = `${basePath.replace(/\/+$/, '')}/panel/`;
+          window.location.href = `${getPanelBasePathPrefix()}/panel/`;
         }
       } finally {
         setSubmitting(false);

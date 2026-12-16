@@ -22,11 +22,11 @@ resolve_xmb_env() {
     fi
 }
 
-xui_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
-xui_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
-xui_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
-xui_github="https://github.com/${xui_repo}"
-xui_raw="https://raw.githubusercontent.com/${xui_repo}"
+xmb_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
+xmb_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
+xmb_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
+xmb_github="https://github.com/${xmb_repo}"
+xmb_raw="https://raw.githubusercontent.com/${xmb_repo}"
 
 [[ "$(uname -s)" == "Linux" ]] || { echo "Only Linux amd64 is supported." >&2; exit 1; }
 
@@ -356,7 +356,7 @@ setup_ssl_certificate() {
     local webKeyFile="/root/cert/${domain}/privkey.pem"
 
     if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
-        ${xui_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile" > /dev/null 2>&1
+        ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile" > /dev/null 2>&1
         echo -e "${green}SSL certificate installed and configured successfully!${plain}"
         return 0
     else
@@ -507,7 +507,7 @@ setup_ip_certificate() {
 
     # Configure panel to use the certificate
     echo -e "${green}Setting certificate paths for the panel...${plain}"
-    ${xui_folder}/xmb cert -webCert "${certDir}/fullchain.pem" -webCertKey "${certDir}/privkey.pem"
+    ${xmb_folder}/xmb cert -webCert "${certDir}/fullchain.pem" -webCertKey "${certDir}/privkey.pem"
 
     if [ $? -ne 0 ]; then
         echo -e "${yellow}Warning: Could not set certificate paths automatically${plain}"
@@ -526,8 +526,8 @@ setup_ip_certificate() {
 
 # Comprehensive manual SSL certificate issuance via acme.sh
 ssl_cert_issue() {
-    local existing_webBasePath=$(${xui_folder}/xmb setting -show true | grep 'webBasePath:' | awk -F': ' '{print $2}' | tr -d '[:space:]' | sed 's#^/##')
-    local existing_port=$(${xui_folder}/xmb setting -show true | grep 'port:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+    local existing_webBasePath=$(${xmb_folder}/xmb setting -show true | grep 'webBasePath:' | awk -F': ' '{print $2}' | tr -d '[:space:]' | sed 's#^/##')
+    local existing_port=$(${xmb_folder}/xmb setting -show true | grep 'port:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
 
     # check for acme.sh first
     if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
@@ -727,7 +727,7 @@ ssl_cert_issue() {
         local webKeyFile="/root/cert/${domain}/privkey.pem"
 
         if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
-            ${xui_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
+            ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
             echo -e "${green}Certificate paths set for the panel${plain}"
             echo -e "${green}Certificate File: $webCertFile${plain}"
             echo -e "${green}Private Key File: $webKeyFile${plain}"
@@ -891,7 +891,7 @@ prompt_and_setup_ssl() {
             done
 
             # 3.4 Apply Settings via xmb binary
-            ${xui_folder}/xmb cert -webCert "$custom_cert" -webCertKey "$custom_key" > /dev/null 2>&1
+            ${xmb_folder}/xmb cert -webCert "$custom_cert" -webCertKey "$custom_key" > /dev/null 2>&1
 
             # Set SSL_HOST for composing Panel URL
             if [[ -n "$custom_domain" ]]; then
@@ -925,7 +925,7 @@ prompt_and_setup_ssl() {
                 read -rp "Bind the panel to 127.0.0.1 only? (recommended — forces SSH tunnel / reverse-proxy access) [y/N]: " bind_local
             fi
             if [[ "$bind_local" == "y" || "$bind_local" == "Y" ]]; then
-                ${xui_folder}/xmb setting -listenIP "127.0.0.1" > /dev/null 2>&1
+                ${xmb_folder}/xmb setting -listenIP "127.0.0.1" > /dev/null 2>&1
                 SSL_HOST="127.0.0.1"
                 echo -e "${green}✓ Panel bound to 127.0.0.1 only. It is now unreachable from the public internet.${plain}"
                 echo ""
@@ -954,7 +954,7 @@ prompt_and_setup_ssl() {
 
 config_after_install() {
     local settings existing_webBasePath
-    if ! settings=$("${xui_folder}/xmb" setting -show true) ||
+    if ! settings=$("${xmb_folder}/xmb" setting -show true) ||
         ! existing_webBasePath=$(printf '%s\n' "$settings" | awk '
             /^get .* failed, error info:/ { failed = 1 }
             /^hasDefaultCredential: (true|false)$/ { credentials++ }
@@ -971,7 +971,7 @@ config_after_install() {
     local existing_hasDefaultCredential=$(printf '%s\n' "$settings" | awk '/^hasDefaultCredential: / {print $2}')
     local existing_port=$(printf '%s\n' "$settings" | awk '/^port: / {print $2}')
     # Properly detect empty cert by checking if cert: line exists and has content after it
-    local existing_cert=$(${xui_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+    local existing_cert=$(${xmb_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
     local URL_lists=(
         "https://api4.ipify.org"
         "https://ipv4.icanhazip.com"
@@ -1039,25 +1039,25 @@ config_after_install() {
                 db_choice="${db_choice:-1}"
             fi
             if [[ "$db_choice" == "2" ]]; then
-                local xui_env_file
-                xui_env_file=$(xui_env_file_path)
+                local xmb_env_file
+                xmb_env_file=$(xmb_env_file_path)
 
-                local xui_dsn=""
+                local xmb_dsn=""
                 local pg_mode=""
                 local pg_local_installed=0
-                while [[ -z "$xui_dsn" ]]; do
+                while [[ -z "$xmb_dsn" ]]; do
                     if [[ "$NONINTERACTIVE" == "1" ]]; then
                         local db_dsn_env
                         db_dsn_env="$(resolve_xmb_env DB_DSN)"
                         if [[ -n "${db_dsn_env}" ]]; then
-                            xui_dsn="${db_dsn_env}"
+                            xmb_dsn="${db_dsn_env}"
                             db_label="PostgreSQL (external)"
                             break
                         fi
                         echo -e "${yellow}Installing PostgreSQL locally (non-interactive)...${plain}"
                         local pg_cred_file
                         pg_cred_file=$(mktemp 2> /dev/null) || pg_cred_file=$(mktemp -t xmb-pg-creds.XXXXXXXX)
-                        if [[ -n "${pg_cred_file}" ]] && xui_dsn=$(PG_CRED_FILE="${pg_cred_file}" install_postgres_local); then
+                        if [[ -n "${pg_cred_file}" ]] && xmb_dsn=$(PG_CRED_FILE="${pg_cred_file}" install_postgres_local); then
                             pg_local_installed=1
                             if [[ -r "${pg_cred_file}" ]]; then
                                 # shellcheck disable=SC1090
@@ -1078,9 +1078,9 @@ config_after_install() {
                     read -rp "Choose [1]: " pg_mode
                     pg_mode="${pg_mode:-1}"
                     if [[ "$pg_mode" == "2" ]]; then
-                        while [[ -z "$xui_dsn" ]]; do
-                            read -rp "Enter PostgreSQL DSN (postgres://user:pass@host:port/dbname?sslmode=disable): " xui_dsn
-                            xui_dsn="${xui_dsn// /}"
+                        while [[ -z "$xmb_dsn" ]]; do
+                            read -rp "Enter PostgreSQL DSN (postgres://user:pass@host:port/dbname?sslmode=disable): " xmb_dsn
+                            xmb_dsn="${xmb_dsn// /}"
                         done
                         db_label="PostgreSQL (external)"
                     else
@@ -1089,10 +1089,10 @@ config_after_install() {
                         pg_cred_file=$(mktemp 2> /dev/null) || pg_cred_file=$(mktemp -t xmb-pg-creds.XXXXXXXX)
                         if [[ -z "${pg_cred_file}" ]]; then
                             echo -e "${red}Failed to create temporary credentials file.${plain}"
-                            xui_dsn=""
+                            xmb_dsn=""
                             continue
                         fi
-                        if xui_dsn=$(PG_CRED_FILE="${pg_cred_file}" install_postgres_local); then
+                        if xmb_dsn=$(PG_CRED_FILE="${pg_cred_file}" install_postgres_local); then
                             pg_local_installed=1
                             if [[ -r "${pg_cred_file}" ]]; then
                                 # shellcheck disable=SC1090
@@ -1118,20 +1118,20 @@ config_after_install() {
                                     ;;
                                 4)
                                     db_choice="1"
-                                    xui_dsn=""
+                                    xmb_dsn=""
                                     break
                                     ;;
-                                *) xui_dsn="" ;;
+                                *) xmb_dsn="" ;;
                             esac
                         fi
                     fi
                 done
-                if [[ -n "$xui_dsn" ]]; then
-                    write_postgres_env_file "$xui_env_file" "$xui_dsn"
+                if [[ -n "$xmb_dsn" ]]; then
+                    write_postgres_env_file "$xmb_env_file" "$xmb_dsn"
                     export XMB_DB_TYPE=postgres
-                    export XMB_DB_DSN="${xui_dsn}"
+                    export XMB_DB_DSN="${xmb_dsn}"
                     export XUI_DB_TYPE=postgres
-                    export XUI_DB_DSN="${xui_dsn}"
+                    export XUI_DB_DSN="${xmb_dsn}"
                     ensure_pg_client || echo -e "${yellow}⚠ Could not install pg_dump/pg_restore. In-panel database backup/restore will be unavailable until you install the postgresql-client package.${plain}"
                 fi
             fi
@@ -1157,7 +1157,7 @@ config_after_install() {
                 fi
             fi
 
-            ${xui_folder}/xmb setting -username "${config_username}" -password "${config_password}" -port "${config_port}" -webBasePath "${config_webBasePath}"
+            ${xmb_folder}/xmb setting -username "${config_username}" -password "${config_password}" -port "${config_port}" -webBasePath "${config_webBasePath}"
 
             echo ""
             echo -e "${green}═══════════════════════════════════════════${plain}"
@@ -1171,7 +1171,7 @@ config_after_install() {
             prompt_and_setup_ssl "${config_port}" "${config_webBasePath}" "${server_ip}"
 
             # Retrieve the API token for display
-            local config_apiToken=$(${xui_folder}/xmb setting -getApiToken true | grep -Eo 'apiToken: .+' | awk '{print $2}')
+            local config_apiToken=$(${xmb_folder}/xmb setting -getApiToken true | grep -Eo 'apiToken: .+' | awk '{print $2}')
 
             # Display final credentials and access information
             echo ""
@@ -1210,14 +1210,14 @@ config_after_install() {
                 echo -e "${green}Password:   ${PG_PASS}${plain}"
                 echo -e "${green}Host:       ${PG_HOST}${plain}"
                 echo -e "${green}Port:       ${PG_PORT}${plain}"
-                echo -e "${green}DSN:        ${xui_dsn}${plain}"
-                echo -e "${green}Env file:   ${xui_env_file}${plain}"
+                echo -e "${green}DSN:        ${xmb_dsn}${plain}"
+                echo -e "${green}Env file:   ${xmb_env_file}${plain}"
                 echo -e "${green}-------------------------------------------${plain}"
                 echo -e "${green}Connect from this server:${plain}"
                 echo -e "  ${blue}sudo -u postgres psql -d ${PG_DB}${plain}      (as the postgres superuser)"
                 echo -e "  ${blue}PGPASSWORD='${PG_PASS}' psql -h ${PG_HOST} -p ${PG_PORT} -U ${PG_USER} -d ${PG_DB}${plain}"
                 echo -e "${green}═══════════════════════════════════════════${plain}"
-                echo -e "${yellow}⚠ The panel reads these credentials from ${xui_env_file}.${plain}"
+                echo -e "${yellow}⚠ The panel reads these credentials from ${xmb_env_file}.${plain}"
                 echo -e "${yellow}⚠ Save the password — it is not stored anywhere else in plain text.${plain}"
                 unset PG_USER PG_PASS PG_HOST PG_PORT PG_DB
             fi
@@ -1232,7 +1232,7 @@ config_after_install() {
         else
             local config_webBasePath=$(gen_random_string 18)
             echo -e "${yellow}WebBasePath is missing or too short. Generating a new one...${plain}"
-            ${xui_folder}/xmb setting -webBasePath "${config_webBasePath}"
+            ${xmb_folder}/xmb setting -webBasePath "${config_webBasePath}"
             echo -e "${green}New WebBasePath: ${config_webBasePath}${plain}"
 
             # If the panel is already installed but no certificate is configured, prompt for SSL now
@@ -1259,7 +1259,7 @@ config_after_install() {
             [[ -n "$config_password" ]] || config_password="$(gen_random_string 10)"
 
             echo -e "${yellow}Default credentials detected. Security update required...${plain}"
-            ${xui_folder}/xmb setting -username "${config_username}" -password "${config_password}"
+            ${xmb_folder}/xmb setting -username "${config_username}" -password "${config_password}"
             echo -e "Generated new random login credentials:"
             echo -e "###############################################"
             echo -e "${green}Username: ${config_username}${plain}"
@@ -1268,7 +1268,7 @@ config_after_install() {
 
             # Persist a machine-parseable credentials file for cloud-init / MOTD.
             local config_apiToken db_type_out
-            config_apiToken=$(${xui_folder}/xmb setting -getApiToken true | grep -Eo 'apiToken: .+' | awk '{print $2}')
+            config_apiToken=$(${xmb_folder}/xmb setting -getApiToken true | grep -Eo 'apiToken: .+' | awk '{print $2}')
             : "${SSL_SCHEME:=https}"
             : "${SSL_HOST:=${server_ip}}"
             db_type_out="$(resolve_xmb_env DB_TYPE sqlite)"
@@ -1280,7 +1280,7 @@ config_after_install() {
 
         # Existing install: if no cert configured, prompt user for SSL setup
         # Properly detect empty cert by checking if cert: line exists and has content after it
-        existing_cert=$(${xui_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+        existing_cert=$(${xmb_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
         if [[ -z "$existing_cert" ]]; then
             echo ""
             echo -e "${green}═══════════════════════════════════════════${plain}"
@@ -1295,10 +1295,10 @@ config_after_install() {
         fi
     fi
 
-    ${xui_folder}/xmb migrate
+    ${xmb_folder}/xmb migrate
 }
 
-xui_env_file_path() {
+xmb_env_file_path() {
     printf '/etc/default/xmb\n'
 }
 
@@ -1369,9 +1369,9 @@ sync_legacy_db_env_for_cli() {
     fi
 }
 
-load_xui_env() {
+load_xmb_env() {
     local envfile="${1:-}"
-    [[ -n "$envfile" ]] || envfile=$(xui_env_file_path)
+    [[ -n "$envfile" ]] || envfile=$(xmb_env_file_path)
     if [[ -r "$envfile" ]]; then
         set -a
         # shellcheck disable=SC1090
@@ -1399,16 +1399,16 @@ setup_fail2ban() {
     return 0
 }
 
-# Lands a systemd unit file at ${xui_service}/xmb.service via a temp file +
+# Lands a systemd unit file at ${xmb_service}/xmb.service via a temp file +
 # atomic mv, so a failed cp/curl or an interrupted mv never leaves a
 # truncated unit file at the live path -- systemd would then fail to parse
 # it on the next daemon-reload/start. Same pattern already used for
 # /usr/bin/xmb elsewhere in this script. source_is_url picks cp (from a
 # file already extracted from the release tarball) vs curl (GitHub fallback).
-_install_xui_service_unit() {
+_install_xmb_service_unit() {
     local source="$1"
     local source_is_url="$2"
-    local dest="${xui_service}/xmb.service"
+    local dest="${xmb_service}/xmb.service"
     local temp_file="${dest}.tmp.$$"
 
     rm -f "$temp_file"
@@ -1441,7 +1441,7 @@ download_release() {
 # rolling dev-latest pre-release is never reported as "latest" by GitHub.
 resolve_latest_stable_tag() {
     local effective tag
-    effective=$(download_release -fsSLI -o /dev/null -w '%{url_effective}' "${xui_github}/releases/latest") || return 1
+    effective=$(download_release -fsSLI -o /dev/null -w '%{url_effective}' "${xmb_github}/releases/latest") || return 1
     tag="${effective##*/releases/tag/}"
     [[ "$tag" != "$effective" && "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
     printf '%s\n' "$tag"
@@ -1475,7 +1475,7 @@ migrate_legacy_xui() {
     local legacy_cli="${XMB_LEGACY_SRC_CLI:-/usr/bin/x-ui}"
     local legacy_log="${XMB_LEGACY_SRC_LOG:-/var/log/x-ui}"
     local target_log="${XMB_LEGACY_TARGET_LOG:-/var/log/xmb}"
-    local legacy_unit="${xui_service}/x-ui.service"
+    local legacy_unit="${xmb_service}/x-ui.service"
     local item base_item
 
     if [[ ! -d "$legacy_etc" && ! -d "$legacy_folder" && ! -f "$legacy_unit" && ! -e "$legacy_cli" && ! -f "$legacy_env" ]]; then
@@ -1539,25 +1539,25 @@ install_xmb() {
 
     # Existing installations use the same non-interactive, staged updater as the
     # web panel. Do not re-enter first-install certificate or credential setup.
-    if [[ -x "${xui_folder}/xmb" ]] || [[ "$xui_folder" == "/usr/local/xmb" && -x "/usr/local/x-ui/x-ui" ]]; then
+    if [[ -x "${xmb_folder}/xmb" ]] || [[ "$xmb_folder" == "/usr/local/xmb" && -x "/usr/local/x-ui/x-ui" ]]; then
         local updater update_status
         updater=$(mktemp /tmp/xmb-update.XXXXXX) || exit 1
-        if ! curl -fLsS --retry 5 --retry-delay 3 -o "$updater" "${xui_raw}/main/update.sh"; then
+        if ! curl -fLsS --retry 5 --retry-delay 3 -o "$updater" "${xmb_raw}/main/update.sh"; then
             rm -f "$updater"
             echo "Cannot download the updater; existing installation was left untouched." >&2
             exit 1
         fi
-        XMB_UPDATE_TAG="${1:-}" XUI_UPDATE_TAG="${1:-}" XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash "$updater"
+        XMB_UPDATE_TAG="${1:-}" XUI_UPDATE_TAG="${1:-}" XMB_REPO="${xmb_repo}" XUI_REPO="${xmb_repo}" bash "$updater"
         update_status=$?
         rm -f "$updater"
         return "$update_status"
     fi
-    if [[ "$xui_folder" == "/usr/local/xmb" ]]; then
-        migrate_legacy_xui "$xui_folder"
+    if [[ "$xmb_folder" == "/usr/local/xmb" ]]; then
+        migrate_legacy_xui "$xmb_folder"
     fi
-    cd ${xui_folder%/xmb}/
+    cd ${xmb_folder%/xmb}/
     local fail2ban_mode=install
-    load_xui_env
+    load_xmb_env
 
     # Without an explicit version, install the newest stable release. Pass
     # `dev` or `dev-latest` to opt into the rolling per-commit build.
@@ -1589,42 +1589,42 @@ install_xmb() {
         fi
     fi
 
-    url="${xui_github}/releases/download/${tag_version}/xmb-linux-$(arch).tar.gz"
+    url="${xmb_github}/releases/download/${tag_version}/xmb-linux-$(arch).tar.gz"
     echo -e "Beginning to install xmb ${tag_version}"
-    curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o ${xui_folder}-linux-$(arch).tar.gz ${url}
+    curl -fLR --retry 5 --retry-delay 3 --connect-timeout 15 --speed-limit 1 --speed-time 300 -o ${xmb_folder}-linux-$(arch).tar.gz ${url}
     if [[ $? -ne 0 ]]; then
         echo -e "${red}Download xmb ${tag_version} failed, please check if the version exists ${plain}"
         exit 1
     fi
-    if [[ ! -s ${xui_folder}-linux-$(arch).tar.gz ]]; then
-        rm ${xui_folder}-linux-$(arch).tar.gz -f
+    if [[ ! -s ${xmb_folder}-linux-$(arch).tar.gz ]]; then
+        rm ${xmb_folder}-linux-$(arch).tar.gz -f
         echo -e "${red}Downloaded xmb release archive is empty${plain}"
         exit 1
     fi
-    local archive="${xui_folder}-linux-$(arch).tar.gz"
-    local release_url="${xui_github}/releases/download/${tag_version}/xmb-linux-$(arch).tar.gz"
+    local archive="${xmb_folder}-linux-$(arch).tar.gz"
+    local release_url="${xmb_github}/releases/download/${tag_version}/xmb-linux-$(arch).tar.gz"
     verify_release_archive "$archive" "$release_url" || {
         echo "Panel archive verification failed." >&2
         exit 1
     }
-    local xui_script_temp="/usr/bin/xmb-temp.$$"
-    if ! tar -xOf "$archive" xmb/xmb.sh > "$xui_script_temp" || [[ ! -s "$xui_script_temp" ]]; then
-        rm -f "$xui_script_temp"
+    local xmb_script_temp="/usr/bin/xmb-temp.$$"
+    if ! tar -xOf "$archive" xmb/xmb.sh > "$xmb_script_temp" || [[ ! -s "$xmb_script_temp" ]]; then
+        rm -f "$xmb_script_temp"
         echo "The archive does not contain its management script." >&2
         exit 1
     fi
 
     # Stop xmb service and remove old resources
-    if [[ -e ${xui_folder}/ ]]; then
+    if [[ -e ${xmb_folder}/ ]]; then
         systemctl stop xmb
-        rm ${xui_folder}/ -rf
+        rm ${xmb_folder}/ -rf
     fi
 
     # Extract resources and set permissions
     tar zxvf xmb-linux-$(arch).tar.gz
     if [[ $? -ne 0 ]]; then
         rm xmb-linux-$(arch).tar.gz -f
-        rm -f "${xui_script_temp}"
+        rm -f "${xmb_script_temp}"
         echo -e "${red}Failed to extract the xmb release archive -- the previous installation has already been removed, so the panel will not start until this is fixed; try running the installer again${plain}"
         exit 1
     fi
@@ -1632,7 +1632,7 @@ install_xmb() {
 
     cd xmb
     if [[ $? -ne 0 || ! -s xmb ]]; then
-        rm -f "${xui_script_temp}"
+        rm -f "${xmb_script_temp}"
         echo -e "${red}Extracted xmb archive is missing the xmb binary -- the previous installation has already been removed, so the panel will not start until this is fixed; try running the installer again${plain}"
         exit 1
     fi
@@ -1645,9 +1645,9 @@ install_xmb() {
     rm -f -- bin/xray-manual.sha256
 
     # Update xmb cli and se set permission
-    mv -f "${xui_script_temp}" /usr/bin/xmb
+    mv -f "${xmb_script_temp}" /usr/bin/xmb
     if [[ $? -ne 0 ]]; then
-        rm -f "${xui_script_temp}"
+        rm -f "${xmb_script_temp}"
         echo -e "${red}Failed to install xmb.sh${plain}"
         exit 1
     fi
@@ -1674,22 +1674,22 @@ install_xmb() {
 
     if [ -f "xmb.service" ]; then
         echo -e "${green}Found xmb.service in extracted files, installing...${plain}"
-        if _install_xui_service_unit "xmb.service" "false"; then
+        if _install_xmb_service_unit "xmb.service" "false"; then
             service_installed=true
         fi
     fi
 
     if [ "$service_installed" = false ] && [ -f "xmb.service.debian" ]; then
         echo -e "${green}Found xmb.service.debian in extracted files, installing...${plain}"
-        if _install_xui_service_unit "xmb.service.debian" "false"; then
+        if _install_xmb_service_unit "xmb.service.debian" "false"; then
             service_installed=true
         fi
     fi
 
     if [ "$service_installed" = false ]; then
         echo -e "${yellow}Service files not found in tar.gz, downloading from GitHub...${plain}"
-        service_unit_url="${xui_raw}/main/xmb.service.debian"
-        if ! _install_xui_service_unit "$service_unit_url" "true"; then
+        service_unit_url="${xmb_raw}/main/xmb.service.debian"
+        if ! _install_xmb_service_unit "$service_unit_url" "true"; then
             echo -e "${red}Failed to install xmb.service from GitHub${plain}"
             exit 1
         fi
@@ -1698,8 +1698,8 @@ install_xmb() {
 
     if [ "$service_installed" = true ]; then
         echo -e "${green}Setting up systemd unit...${plain}"
-        chown root:root ${xui_service}/xmb.service > /dev/null 2>&1
-        chmod 644 ${xui_service}/xmb.service > /dev/null 2>&1
+        chown root:root ${xmb_service}/xmb.service > /dev/null 2>&1
+        chmod 644 ${xmb_service}/xmb.service > /dev/null 2>&1
         systemctl daemon-reload
         systemctl enable xmb
         systemctl restart xmb

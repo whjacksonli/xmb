@@ -41,7 +41,7 @@ func newSPAFallbackTestEngineWithBasePath(t *testing.T, basePath string) *gin.En
 		c.Next()
 	})
 
-	ctrl := NewXUIController(engine.Group(basePath))
+	ctrl := NewPanelController(engine.Group(basePath))
 	engine.NoRoute(func(c *gin.Context) {
 		if ctrl.HandleNoRoutePanelSPA(c) {
 			return
@@ -222,6 +222,82 @@ func TestPanelSPAFallbackPredicate(t *testing.T) {
 
 			if got := isPanelSPAFallbackRequest(c); got != tc.want {
 				t.Fatalf("isPanelSPAFallbackRequest() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestServeDistPageInjectsXMBAndLegacyGlobals(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	oldDistFS := distFS
+	SetDistFS(fstest.MapFS{
+		"dist/index.html": {Data: []byte(`<!doctype html><html><head><link rel="stylesheet" href="/assets/app.css"><script src="/assets/app.js"></script></head><body>spa</body></html>`)},
+		"dist/login.html": {Data: []byte(`<!doctype html><html><head><script src="/assets/login.js"></script></head><body>login</body></html>`)},
+	})
+	t.Cleanup(func() { SetDistFS(oldDistFS) })
+
+	for _, tc := range []struct {
+		name         string
+		page         string
+		basePath     string
+		wantAssetRef string
+		wantVerVars  bool
+	}{
+		{
+			name:         "root index injects both XMB and legacy globals",
+			page:         "index.html",
+			basePath:     "/",
+			wantAssetRef: `src="/assets/app.js"`,
+			wantVerVars:  true,
+		},
+		{
+			name:         "non-root index rewrites assets and injects both globals",
+			page:         "index.html",
+			basePath:     "/xmb-admin/",
+			wantAssetRef: `src="/xmb-admin/assets/app.js"`,
+			wantVerVars:  true,
+		},
+		{
+			name:         "non-root login injects base path globals without version or db type",
+			page:         "login.html",
+			basePath:     "/xmb-admin/",
+			wantAssetRef: `src="/xmb-admin/assets/login.js"`,
+			wantVerVars:  false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := gin.New()
+			engine.Use(sessions.Sessions("xmb", cookie.NewStore([]byte("dist-page-test-secret"))))
+			engine.GET("/render", func(c *gin.Context) {
+				c.Set("base_path", tc.basePath)
+				serveDistPage(c, tc.page)
+			})
+
+			req := httptest.NewRequest(http.MethodGet, "/render", nil)
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", w.Code)
+			}
+			body := w.Body.String()
+			wantBase := `window.XMB_BASE_PATH="` + tc.basePath + `";window.X_UI_BASE_PATH=window.XMB_BASE_PATH`
+			if !strings.Contains(body, wantBase) {
+				t.Fatalf("missing base path injection %q in:\n%s", wantBase, body)
+			}
+			if !strings.Contains(body, tc.wantAssetRef) {
+				t.Fatalf("missing asset ref %q in:\n%s", tc.wantAssetRef, body)
+			}
+			if !strings.Contains(body, `<meta name="base-path" content="`+tc.basePath+`">`) {
+				t.Fatalf("missing base-path meta tag in:\n%s", body)
+			}
+			hasVer := strings.Contains(body, `window.XMB_CUR_VER="`) &&
+				strings.Contains(body, `window.X_UI_CUR_VER=window.XMB_CUR_VER`) &&
+				strings.Contains(body, `window.XMB_DB_TYPE="`) &&
+				strings.Contains(body, `window.X_UI_DB_TYPE=window.XMB_DB_TYPE`)
+			if hasVer != tc.wantVerVars {
+				t.Fatalf("hasVer = %v, want %v; body:\n%s", hasVer, tc.wantVerVars, body)
 			}
 		})
 	}

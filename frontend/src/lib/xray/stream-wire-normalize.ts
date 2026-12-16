@@ -1,10 +1,3 @@
-// Shapes the streamSettings subtree that 3x-ui persists to match what
-// xray-core actually consumes. The panel's Zod defaults mirror the full
-// SplitHTTPConfig / SockoptObject schema, but many fields are mode-specific
-// (packet-up vs stream-one) or side-specific (inbound vs outbound). Emitting
-// them anyway bloats configs and — for sockopt — can inject doc-example
-// values like tcpWindowClamp: 600 that throttle throughput.
-
 import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
 
 export type StreamWireSide = 'inbound' | 'outbound';

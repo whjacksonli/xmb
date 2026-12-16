@@ -26,6 +26,7 @@ describe('http-init fetch wrapper', () => {
   beforeEach(async () => {
     vi.resetModules();
     document.head.innerHTML = '';
+    delete (window as { XMB_BASE_PATH?: string }).XMB_BASE_PATH;
     delete (window as { X_UI_BASE_PATH?: string }).X_UI_BASE_PATH;
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -107,7 +108,21 @@ describe('http-init fetch wrapper', () => {
     expect(headersOf().get('X-Requested-With')).toBe('XMLHttpRequest');
   });
 
-  it('prepends the base path to request and csrf-token URLs', async () => {
+  it('prepends the base path to request and csrf-token URLs (XMB_BASE_PATH preferred over X_UI_BASE_PATH)', async () => {
+    window.XMB_BASE_PATH = '/xmb-app/';
+    window.X_UI_BASE_PATH = '/legacy-app/';
+    http.setupHttp();
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve(url.endsWith('/csrf-token') ? csrfResponse('fresh') : okEnvelope()),
+    );
+
+    await http.httpRequest('POST', '/panel/api/x', { a: 1 });
+
+    expect(urlOf(0)).toBe('/xmb-app/csrf-token');
+    expect(urlOf(1)).toBe('/xmb-app/panel/api/x');
+  });
+
+  it('falls back to legacy X_UI_BASE_PATH when XMB_BASE_PATH is unset', async () => {
     window.X_UI_BASE_PATH = '/xui';
     http.setupHttp();
     fetchMock.mockImplementation((url: string) =>

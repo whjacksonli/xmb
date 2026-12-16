@@ -1,3 +1,5 @@
+import { getRawPanelBasePath } from '@/lib/runtime-globals';
+
 type WebSocketListener = (...args: unknown[]) => void;
 
 interface WebSocketMessage {
@@ -195,7 +197,7 @@ let sharedClient: WebSocketClient | null = null;
 
 export function getSharedWebSocketClient(): WebSocketClient {
   if (sharedClient) return sharedClient;
-  const basePath = (typeof window !== 'undefined' && window.X_UI_BASE_PATH) || '';
+  const basePath = getRawPanelBasePath();
   sharedClient = new WebSocketClient(basePath);
   return sharedClient;
 }

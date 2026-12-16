@@ -63,8 +63,8 @@ env_file_is_postgres() {
     esac
 }
 
-xui_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
-xui_raw="https://raw.githubusercontent.com/${xui_repo}"
+xmb_repo="$(resolve_xmb_env REPO whjacksonli/xmb)"
+xmb_raw="https://raw.githubusercontent.com/${xmb_repo}"
 
 #Add some basic function here
 function LOGD() {
@@ -144,8 +144,8 @@ os_version=""
 os_version=$(grep "^VERSION_ID" /etc/os-release | cut -d '=' -f2 | tr -d '"' | tr -d '.')
 
 # This fork only supports a native Linux amd64 installation.
-xui_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
-xui_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
+xmb_folder="$(resolve_xmb_env MAIN_FOLDER /usr/local/xmb)"
+xmb_service="$(resolve_xmb_env SERVICE /etc/systemd/system)"
 log_folder="$(resolve_xmb_env LOG_FOLDER /var/log/xmb)"
 mkdir -p "${log_folder}"
 iplimit_log_path="${log_folder}/3xipl.log"
@@ -182,7 +182,7 @@ before_show_menu() {
 }
 
 install() {
-    XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash <(curl -Ls "${xui_raw}/main/install.sh")
+    XMB_REPO="${xmb_repo}" XUI_REPO="${xmb_repo}" bash <(curl -Ls "${xmb_raw}/main/install.sh")
     if [[ $? == 0 ]]; then
         if [[ $# == 0 ]]; then
             start
@@ -201,7 +201,7 @@ update() {
         fi
         return 0
     fi
-    XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash <(curl -Ls "${xui_raw}/main/update.sh")
+    XMB_REPO="${xmb_repo}" XUI_REPO="${xmb_repo}" bash <(curl -Ls "${xmb_raw}/main/update.sh")
     if [[ $? == 0 ]]; then
         LOGI "Update is complete, Panel has automatically restarted "
         before_show_menu
@@ -219,14 +219,14 @@ update_dev() {
     fi
     # XMB_UPDATE_TAG / XUI_UPDATE_TAG tells update.sh to install the dev-latest pre-release
     # instead of the latest stable tag.
-    XMB_UPDATE_TAG="dev-latest" XUI_UPDATE_TAG="dev-latest" XMB_REPO="${xui_repo}" XUI_REPO="${xui_repo}" bash <(curl -Ls "${xui_raw}/main/update.sh")
+    XMB_UPDATE_TAG="dev-latest" XUI_UPDATE_TAG="dev-latest" XMB_REPO="${xmb_repo}" XUI_REPO="${xmb_repo}" bash <(curl -Ls "${xmb_raw}/main/update.sh")
     if [[ $? == 0 ]]; then
         LOGI "Dev update is complete, Panel has automatically restarted "
         before_show_menu
     fi
 }
 
-replace_xui_script() {
+replace_xmb_script() {
     local url="$1"
     local use_if_modified_since="$2"
     local temp_file="/usr/bin/xmb-temp.$$"
@@ -272,8 +272,8 @@ update_menu() {
         return 0
     fi
 
-    if replace_xui_script "${xui_raw}/main/xmb.sh" "false"; then
-        chmod +x ${xui_folder}/xmb.sh
+    if replace_xmb_script "${xmb_raw}/main/xmb.sh" "false"; then
+        chmod +x ${xmb_folder}/xmb.sh
         echo -e "${green}Update successful. The panel has automatically restarted.${plain}"
         exit 0
     else
@@ -291,7 +291,7 @@ legacy_version() {
         exit 1
     fi
     tag_version="${tag_version#v}"
-    install_command="bash <(curl -Ls \"${xui_raw}/main/install.sh\") v$tag_version"
+    install_command="bash <(curl -Ls \"${xmb_raw}/main/install.sh\") v$tag_version"
 
     echo "Downloading and installing panel version $tag_version..."
     eval $install_command
@@ -303,7 +303,7 @@ delete_script() {
     exit 1
 }
 
-xui_env_file_path() {
+xmb_env_file_path() {
     echo "/etc/default/xmb"
 }
 
@@ -318,19 +318,19 @@ uninstall() {
 
     systemctl stop xmb
     systemctl disable xmb
-    rm ${xui_service}/xmb.service -f
+    rm ${xmb_service}/xmb.service -f
     systemctl daemon-reload
     systemctl reset-failed
 
     local panel_used_postgres="false"
     local db_env_file
-    db_env_file="$(xui_env_file_path)"
+    db_env_file="$(xmb_env_file_path)"
     if env_file_is_postgres "$db_env_file"; then
         panel_used_postgres="true"
     fi
 
     rm /etc/xmb/ -rf
-    rm ${xui_folder}/ -rf
+    rm ${xmb_folder}/ -rf
     rm -f "$db_env_file"
 
     if [[ "$panel_used_postgres" == "true" ]] && postgresql_installed; then
@@ -340,7 +340,7 @@ uninstall() {
     echo ""
     echo -e "Uninstalled Successfully.\n"
     echo "If you need to install this panel again, you can use below command:"
-    echo -e "${green}bash <(curl -Ls ${xui_raw}/main/install.sh)${plain}"
+    echo -e "${green}bash <(curl -Ls ${xmb_raw}/main/install.sh)${plain}"
     echo ""
     # Trap the SIGTERM signal
     trap delete_script SIGTERM
@@ -363,9 +363,9 @@ reset_user() {
 
     read -rp "Do you want to disable currently configured two-factor authentication? (y/n): " twoFactorConfirm
     if [[ $twoFactorConfirm != "y" && $twoFactorConfirm != "Y" ]]; then
-        ${xui_folder}/xmb setting -username "${config_account}" -password "${config_password}" > /dev/null 2>&1
+        ${xmb_folder}/xmb setting -username "${config_account}" -password "${config_password}" > /dev/null 2>&1
     else
-        ${xui_folder}/xmb setting -username "${config_account}" -password "${config_password}" -resetTwoFactor=true > /dev/null 2>&1
+        ${xmb_folder}/xmb setting -username "${config_account}" -password "${config_password}" -resetTwoFactor=true > /dev/null 2>&1
         echo -e "Two factor authentication has been disabled."
     fi
 
@@ -394,7 +394,7 @@ reset_webbasepath() {
     config_webBasePath=$(gen_random_string 18)
 
     # Apply the new web base path setting
-    ${xui_folder}/xmb setting -webBasePath "${config_webBasePath}" > /dev/null 2>&1
+    ${xmb_folder}/xmb setting -webBasePath "${config_webBasePath}" > /dev/null 2>&1
 
     echo -e "Web base path has been reset to: ${green}${config_webBasePath}${plain}"
     echo -e "${green}Please use the new web base path to access the panel.${plain}"
@@ -409,13 +409,13 @@ reset_config() {
         fi
         return 0
     fi
-    ${xui_folder}/xmb setting -reset
+    ${xmb_folder}/xmb setting -reset
     echo -e "All panel settings have been reset to default."
     restart
 }
 
 check_config() {
-    local info=$(${xui_folder}/xmb setting -show true)
+    local info=$(${xmb_folder}/xmb setting -show true)
     if [[ $? != 0 ]]; then
         LOGE "get current settings error, please check logs"
         show_menu
@@ -424,7 +424,7 @@ check_config() {
     LOGI "${info}"
 
     local db_env_file
-    db_env_file="$(xui_env_file_path)"
+    db_env_file="$(xmb_env_file_path)"
     if env_file_is_postgres "$db_env_file"; then
         local dsn
         dsn="$(read_env_file_pair "$db_env_file" XMB_DB_DSN XUI_DB_DSN 2>/dev/null || true)"
@@ -437,7 +437,7 @@ check_config() {
 
     local existing_webBasePath=$(echo "$info" | grep -Eo 'webBasePath: .+' | awk '{print $2}')
     local existing_port=$(echo "$info" | grep -Eo 'port: .+' | awk '{print $2}')
-    local existing_cert=$(${xui_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+    local existing_cert=$(${xmb_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
     local URL_lists=(
         "https://api4.ipify.org"
         "https://ipv4.icanhazip.com"
@@ -522,7 +522,7 @@ set_port() {
         before_show_menu
     else
         local output
-        output=$(${xui_folder}/xmb setting -port "${port}" 2>&1)
+        output=$(${xmb_folder}/xmb setting -port "${port}" 2>&1)
         echo "${output}"
         if ! grep -Fxq "Port set successfully: ${port}" <<< "${output}"; then
             LOGE "The port was not changed."
@@ -756,7 +756,7 @@ enable_bbr() {
 }
 
 update_shell() {
-    if replace_xui_script "https://github.com/${xui_repo}/raw/main/xmb.sh" "true"; then
+    if replace_xmb_script "https://github.com/${xmb_repo}/raw/main/xmb.sh" "true"; then
         LOGI "Upgrade script succeeded, Please rerun the script"
         before_show_menu
     else
@@ -770,7 +770,7 @@ update_shell() {
 
 # 0: running, 1: not running, 2: not installed
 check_status() {
-    if [[ ! -f ${xui_service}/xmb.service ]]; then
+    if [[ ! -f ${xmb_service}/xmb.service ]]; then
         return 2
     fi
     temp=$(systemctl status xmb | grep Active | awk '{print $3}' | cut -d "(" -f2 | cut -d ")" -f1)
@@ -1064,7 +1064,7 @@ update_geofiles() {
     local failed=0 http_code
     for dat in "${dat_files[@]}"; do
         remote_file="${dat}"
-        local dest="${xui_folder}/bin/${dat}.dat"
+        local dest="${xmb_folder}/bin/${dat}.dat"
         local temp_file="${dest}.tmp.$$"
         rm -f "$temp_file"
         # -z (against the live file, not the temp file) skips the download
@@ -1201,9 +1201,9 @@ ssl_cert_issue_main() {
 
                     # If the panel currently serves this domain's cert, clear the stored paths
                     # so it stops loading the now-deleted files, then restart.
-                    local existing_cert=$(${xui_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+                    local existing_cert=$(${xmb_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
                     if [[ "${existing_cert}" == "/root/cert/${domain}/"* ]]; then
-                        ${xui_folder}/xmb cert -reset
+                        ${xmb_folder}/xmb cert -reset
                         LOGI "Cleared panel certificate paths referencing ${domain}; restarting panel."
                         restart
                     fi
@@ -1250,7 +1250,7 @@ ssl_cert_issue_main() {
             fi
             # The panel's configured certificate may live outside /root/cert
             # (e.g. certbot under /etc/letsencrypt) — show it too (#5070).
-            local panel_cert=$(${xui_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+            local panel_cert=$(${xmb_folder}/xmb setting -getCert true | grep 'cert:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
             if [[ -n "${panel_cert}" && "${panel_cert}" != /root/cert/* ]]; then
                 echo -e "Panel certificate (custom path): ${panel_cert}"
                 if [[ -f "${panel_cert}" ]] && command -v openssl > /dev/null 2>&1; then
@@ -1269,7 +1269,7 @@ ssl_cert_issue_main() {
                 read -rp "Certificate file path (fullchain): " webCertFile
                 read -rp "Private key file path: " webKeyFile
                 if [[ -f "${webCertFile}" && -f "${webKeyFile}" ]]; then
-                    ${xui_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
+                    ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
                     echo "Panel certificate paths set:"
                     echo "  - Certificate File: $webCertFile"
                     echo "  - Private Key File: $webKeyFile"
@@ -1293,7 +1293,7 @@ ssl_cert_issue_main() {
                     local webKeyFile="/root/cert/${domain}/privkey.pem"
 
                     if [[ -f "${webCertFile}" && -f "${webKeyFile}" ]]; then
-                        ${xui_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
+                        ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
                         echo "Panel paths set for domain: $domain"
                         echo "  - Certificate File: $webCertFile"
                         echo "  - Private Key File: $webKeyFile"
@@ -1340,8 +1340,8 @@ ssl_cert_issue_for_ip() {
     LOGI "Starting automatic SSL certificate generation for server IP..."
     LOGI "Using Let's Encrypt shortlived profile (~6 days validity, auto-renews)"
 
-    local existing_webBasePath=$(${xui_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
-    local existing_port=$(${xui_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
+    local existing_webBasePath=$(${xmb_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
+    local existing_port=$(${xmb_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
 
     # Get server IP
     local URL_lists=(
@@ -1506,7 +1506,7 @@ ssl_cert_issue_for_ip() {
     read -rp "Would you like to set this certificate for the panel? (y/n): " setPanel
     if [[ "$setPanel" == "y" || "$setPanel" == "Y" ]]; then
         if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
-            ${xui_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
+            ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
             LOGI "Panel paths set for IP: $server_ip"
             LOGI "  - Certificate File: $webCertFile"
             LOGI "  - Private Key File: $webKeyFile"
@@ -1526,8 +1526,8 @@ ssl_cert_issue_for_ip() {
 }
 
 ssl_cert_issue() {
-    local existing_webBasePath=$(${xui_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
-    local existing_port=$(${xui_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
+    local existing_webBasePath=$(${xmb_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
+    local existing_port=$(${xmb_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
     # check for acme.sh first
     if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
         echo "acme.sh could not be found. we will install it"
@@ -1701,7 +1701,7 @@ ssl_cert_issue() {
         local webKeyFile="/root/cert/${domain}/privkey.pem"
 
         if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
-            ${xui_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
+            ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
             LOGI "Panel paths set for domain: $domain"
             LOGI "  - Certificate File: $webCertFile"
             LOGI "  - Private Key File: $webKeyFile"
@@ -1716,8 +1716,8 @@ ssl_cert_issue() {
 }
 
 ssl_cert_issue_CF() {
-    local existing_webBasePath=$(${xui_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
-    local existing_port=$(${xui_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
+    local existing_webBasePath=$(${xmb_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
+    local existing_port=$(${xmb_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
     LOGI "****** Instructions for Use ******"
     LOGI "Follow the steps below to complete the process:"
     LOGI "1. A Cloudflare API Token (recommended, scoped to Zone:DNS:Edit) or the Global API Key + registered email."
@@ -1850,7 +1850,7 @@ ssl_cert_issue_CF() {
             local webKeyFile="${certPath}/privkey.pem"
 
             if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
-                ${xui_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
+                ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
                 LOGI "Panel paths set for domain: $CF_Domain"
                 LOGI "  - Certificate File: $webCertFile"
                 LOGI "  - Private Key File: $webKeyFile"
@@ -2018,7 +2018,7 @@ iplimit_main() {
 read_fail2ban_preference_from_file() {
     (
         local envfile
-        envfile=$(xui_env_file_path)
+        envfile=$(xmb_env_file_path)
         [[ -e "$envfile" ]] || exit 1
         unset XMB_ENABLE_FAIL2BAN XUI_ENABLE_FAIL2BAN
         # shellcheck disable=SC1090
@@ -2071,7 +2071,7 @@ read_fail2ban_preference() {
 
 persist_fail2ban_preference() {
     local choice="$1" envfile temp
-    envfile=$(xui_env_file_path)
+    envfile=$(xmb_env_file_path)
     if [[ -L "$envfile" ]]; then
         envfile=$(readlink -f -- "$envfile") || return 1
     fi
@@ -2439,7 +2439,7 @@ EOF
     ssh_ports=$(grep -oP '^[[:space:]]*Port[[:space:]]+\K[0-9]+' /etc/ssh/sshd_config 2>/dev/null | paste -sd, -)
     [[ -z "${ssh_ports}" ]] && ssh_ports="22"
     local panel_port
-    panel_port=$(${xui_folder}/xmb setting -show true 2>/dev/null | grep -Eo 'port: .+' | awk '{print $2}')
+    panel_port=$(${xmb_folder}/xmb setting -show true 2>/dev/null | grep -Eo 'port: .+' | awk '{print $2}')
     local exempt_ports="${ssh_ports}"
     [[ -n "${panel_port}" ]] && exempt_ports="${exempt_ports},${panel_port}"
 
@@ -2531,11 +2531,11 @@ SSH_port_forwarding() {
         done
     fi
 
-    local existing_webBasePath=$(${xui_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
-    local existing_port=$(${xui_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
-    local existing_listenIP=$(${xui_folder}/xmb setting -getListen true | grep -Eo 'listenIP: .+' | awk '{print $2}')
-    local existing_cert=$(${xui_folder}/xmb setting -getCert true | grep -Eo 'cert: .+' | awk '{print $2}')
-    local existing_key=$(${xui_folder}/xmb setting -getCert true | grep -Eo 'key: .+' | awk '{print $2}')
+    local existing_webBasePath=$(${xmb_folder}/xmb setting -show true | grep -Eo 'webBasePath: .+' | awk '{print $2}')
+    local existing_port=$(${xmb_folder}/xmb setting -show true | grep -Eo 'port: .+' | awk '{print $2}')
+    local existing_listenIP=$(${xmb_folder}/xmb setting -getListen true | grep -Eo 'listenIP: .+' | awk '{print $2}')
+    local existing_cert=$(${xmb_folder}/xmb setting -getCert true | grep -Eo 'cert: .+' | awk '{print $2}')
+    local existing_key=$(${xmb_folder}/xmb setting -getCert true | grep -Eo 'key: .+' | awk '{print $2}')
 
     local config_listenIP=""
     local listen_choice=""
@@ -2576,7 +2576,7 @@ SSH_port_forwarding() {
                 config_listenIP="127.0.0.1"
                 [[ "$listen_choice" == "2" ]] && read -rp "Enter custom IP to listen on: " config_listenIP
 
-                ${xui_folder}/xmb setting -listenIP "${config_listenIP}" > /dev/null 2>&1
+                ${xmb_folder}/xmb setting -listenIP "${config_listenIP}" > /dev/null 2>&1
                 echo -e "${green}listen IP has been set to ${config_listenIP}.${plain}"
                 echo -e "\n${green}SSH Port Forwarding Configuration:${plain}"
                 echo -e "Standard SSH command:"
@@ -2593,7 +2593,7 @@ SSH_port_forwarding() {
             ;;
         2)
             local cleared
-            cleared=$(${xui_folder}/xmb setting -listenIP 0.0.0.0 2>&1)
+            cleared=$(${xmb_folder}/xmb setting -listenIP 0.0.0.0 2>&1)
             if grep -Fxq "listen 0.0.0.0 set successfully" <<< "${cleared}"; then
                 echo -e "${green}Listen IP has been cleared.${plain}"
                 restart
@@ -2889,7 +2889,7 @@ pg_upgrade_client() {
 # into the service env file, preserving all other entries.
 pg_write_env() {
     local dsn="$1" envfile temp prev_umask
-    envfile="$(xui_env_file_path)"
+    envfile="$(xmb_env_file_path)"
     if [[ -L "$envfile" ]]; then
         envfile=$(readlink -f -- "$envfile") || return 1
     fi
@@ -2947,7 +2947,7 @@ pg_install_server_action() {
 
 # Copies the current SQLite data into PostgreSQL, then switches the panel over.
 migrate_to_postgres() {
-    if [[ ! -x "${xui_folder}/xmb" ]]; then
+    if [[ ! -x "${xmb_folder}/xmb" ]]; then
         LOGE "xmb is not installed."
         return 1
     fi
@@ -2993,14 +2993,14 @@ migrate_to_postgres() {
 
     echo ""
     LOGI "Migrating data into PostgreSQL..."
-    if ! ${xui_folder}/xmb migrate-db --dsn "$dsn"; then
+    if ! ${xmb_folder}/xmb migrate-db --dsn "$dsn"; then
         LOGE "Migration failed. The panel was NOT switched to PostgreSQL."
         start 0 > /dev/null 2>&1
         return 1
     fi
 
     pg_write_env "$dsn"
-    LOGI "Wrote database settings to $(xui_env_file_path) (XMB_DB_TYPE=postgres)."
+    LOGI "Wrote database settings to $(xmb_env_file_path) (XMB_DB_TYPE=postgres)."
     LOGI "Restarting panel on PostgreSQL..."
     restart 0
     sleep 1
@@ -3083,7 +3083,7 @@ postgresql_menu() {
 migrate_db() {
     local input="$1" output="$2"
     local default_db="/etc/xmb/xmb.db"
-    local bin="${xui_folder}/xmb"
+    local bin="${xmb_folder}/xmb"
 
     [[ -z "$input" ]] && input="$default_db"
 

@@ -1,5 +1,3 @@
-// Package logger provides logging functionality for the 3x-ui panel with
-// dual-backend logging (console/syslog and file) and buffered log storage for web UI.
 package logger
 
 import (
@@ -18,9 +16,9 @@ import (
 )
 
 const (
-	maxLogBufferSize = 10240                 // Maximum log entries kept in memory
-	logFileName      = "3xui.log"            // Log file name
-	timeFormat       = "2006/01/02 15:04:05" // Log timestamp format
+	maxLogBufferSize = 10240
+	logFileName      = "xmb.log"
+	timeFormat       = "2006/01/02 15:04:05"
 
 	// On-disk rotation limits — single file capped, old segments pruned automatically.
 	maxLogFileMB    = 10 // rotate active log when larger than this

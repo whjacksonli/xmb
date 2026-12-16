@@ -127,7 +127,7 @@ func writeFail2banFixture(t *testing.T, dir, path, contents string) {
 func setupFail2banScriptFixture(t *testing.T, dir string) string {
 	t.Helper()
 	driver := `red= green= yellow= plain= release=debian
-xui_env_file_path() { printf '%s\n' "$TEST_DIR/env"; }
+xmb_env_file_path() { printf '%s\n' "$TEST_DIR/env"; }
 LOGE() { printf '%s\n' "$*"; }
 before_show_menu() { :; }
 check_status() { return 1; }
@@ -221,7 +221,7 @@ func TestIPLimitBanToolsAreEnsured(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			driver := setupFail2banScriptFixture(t, dir) + `
-iplimit_log_path="$TEST_DIR/3xipl.log" iplimit_banned_log_path="$TEST_DIR/3xipl-banned.log" xui_folder="$TEST_DIR/app"
+iplimit_log_path="$TEST_DIR/3xipl.log" iplimit_banned_log_path="$TEST_DIR/3xipl-banned.log" xmb_folder="$TEST_DIR/app"
 apt-get() {
     printf '%s\n' "$*" >> "$TEST_DIR/packages"
     if [[ $* == *iptables* && ! -f "$TEST_DIR/unavailable" ]]; then touch "$TEST_DIR/iptables" "$TEST_DIR/ip6tables"; fi
