@@ -289,10 +289,6 @@ var (
 	}
 )
 
-func (s *ForwardService) syncBatchRelayChanges(ctx context.Context, dirtyRelayNodeIDs map[int]struct{}, localOps []localRelayForwardOp) {
-	s.syncBatchRelayChangesWithMeta(ctx, dirtyRelayNodeIDs, localOps, localBatchSyncMeta{})
-}
-
 func (s *ForwardService) syncBatchRelayChangesWithMeta(ctx context.Context, dirtyRelayNodeIDs map[int]struct{}, localOps []localRelayForwardOp, localMeta localBatchSyncMeta) {
 	if len(dirtyRelayNodeIDs) == 0 {
 		return
