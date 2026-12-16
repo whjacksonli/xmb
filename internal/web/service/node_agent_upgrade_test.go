@@ -434,3 +434,237 @@ func TestAgentUpgradeReconcileMasterRestartAndBoundedHistory(t *testing.T) {
 		t.Fatalf("stored batch count = %d, exceeds bound %d", stored, maxStoredUpgradeBatches)
 	}
 }
+
+func TestManualSingleUpgradeDetachedFromHTTPContext(t *testing.T) {
+	resetAgentUpgradeTestEnv(t)
+	stubMasterAgentTag(t, "v2.1.0", true)
+	agentUpgradeStableWindow = 40 * time.Millisecond
+	agentUpgradeConfirmTimeout = 2 * time.Second
+	agentUpgradeAutoEnabledFunc = func() bool { return false }
+
+	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.CloseDB() })
+
+	svc := &NodeService{}
+	nodeID := createTestAgentNode(t, svc, "manual-detached", "2.0.10", true)
+	agentUpgradeOnlineFunc = func(id int) bool { return id == nodeID }
+
+	rpcStarted := make(chan struct{})
+	releaseRPC := make(chan struct{})
+	rpcCtxWasCanceled := atomic.Bool{}
+	agentUpgradeCallFunc = func(rpcCtx context.Context, _ int, _ agentproto.UpgradeAgentRequest, res *agentproto.UpgradeAgentResult) error {
+		close(rpcStarted)
+		<-releaseRPC
+		if rpcCtx.Err() != nil {
+			rpcCtxWasCanceled.Store(true)
+			return rpcCtx.Err()
+		}
+		res.FromVersion = "2.0.10"
+		res.ToVersion = "2.1.0"
+		res.Restarting = true
+		return nil
+	}
+
+	httpCtx, cancelHTTP := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := svc.UpgradeAgent(httpCtx, nodeID)
+		errCh <- err
+	}()
+
+	<-rpcStarted
+	cancelHTTP()
+	if err := <-errCh; !errors.Is(err, context.Canceled) {
+		t.Fatalf("HTTP caller error = %v, want context.Canceled", err)
+	}
+
+	sharedAgentUpgradeCoord.mu.Lock()
+	activeBefore := len(sharedAgentUpgradeCoord.active)
+	sharedAgentUpgradeCoord.mu.Unlock()
+	if activeBefore != 1 {
+		t.Fatalf("slot released prematurely on HTTP cancel: active=%d, want 1", activeBefore)
+	}
+	if _, dupErr := svc.UpgradeAgent(context.Background(), nodeID); dupErr == nil {
+		t.Fatal("duplicate manual upgrade must still be blocked while detached RPC is in flight")
+	}
+
+	close(releaseRPC)
+	waitForCondition(t, time.Second, func() bool {
+		n, err := svc.GetById(nodeID)
+		return err == nil && n.AgentUpgradeState == AgentUpgradeStateRestarting
+	}, "detached RPC transitions node to restarting")
+	if rpcCtxWasCanceled.Load() {
+		t.Fatal("detached RPC context was cancelled when HTTP request context cancelled")
+	}
+
+	sharedAgentUpgradeCoord.mu.Lock()
+	activeRestarting := len(sharedAgentUpgradeCoord.active)
+	sharedAgentUpgradeCoord.mu.Unlock()
+	if activeRestarting != 1 {
+		t.Fatalf("slot must remain held while restarting, got active=%d", activeRestarting)
+	}
+
+	svc.HandleAgentHello(context.Background(), nodeID, "198.51.100.40", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+	waitForCondition(t, 2*time.Second, func() bool {
+		sharedAgentUpgradeCoord.mu.Lock()
+		defer sharedAgentUpgradeCoord.mu.Unlock()
+		return len(sharedAgentUpgradeCoord.active) == 0
+	}, "slot releases after target version stabilizes")
+}
+
+func TestQueuedNodeUpgradedToHigherVersionSkipsDowngradeOnDequeue(t *testing.T) {
+	resetAgentUpgradeTestEnv(t)
+	stubMasterAgentTag(t, "v2.1.0", true)
+	agentUpgradeStableWindow = 30 * time.Millisecond
+	agentUpgradeConfirmTimeout = 2 * time.Second
+	agentUpgradeAutoEnabledFunc = func() bool { return false }
+
+	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.CloseDB() })
+
+	svc := &NodeService{}
+	ids := make([]int, 5)
+	for i := range 5 {
+		ids[i] = createTestAgentNode(t, svc, fmt.Sprintf("dq-%d", i+1), "2.0.10", true)
+	}
+	agentUpgradeOnlineFunc = func(int) bool { return true }
+
+	var mu sync.Mutex
+	rpcCalled := make(map[int]int)
+	agentUpgradeCallFunc = func(_ context.Context, nodeID int, _ agentproto.UpgradeAgentRequest, res *agentproto.UpgradeAgentResult) error {
+		mu.Lock()
+		rpcCalled[nodeID]++
+		mu.Unlock()
+		res.FromVersion = "2.0.10"
+		res.ToVersion = "2.1.0"
+		res.Restarting = true
+		return nil
+	}
+
+	batch, err := svc.StartAgentUpgradeBatch(AgentUpgradeBatchRequest{NodeIDs: ids})
+	if err != nil {
+		t.Fatalf("StartAgentUpgradeBatch: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && st.Restarting == 3 && st.Queued == 2
+	}, "first 3 active and last 2 queued")
+
+	if err := database.GetDB().Model(model.Node{}).Where("id = ?", ids[3]).Update("agent_version", "2.2.0").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := database.GetDB().Model(model.Node{}).Where("id = ?", ids[4]).Update("agent_version", "2.1.0").Error; err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range ids[:3] {
+		svc.HandleAgentHello(context.Background(), id, "198.51.100.50", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && st.State == AgentUpgradeBatchStateCompleted
+	}, "batch completes skipping higher and equal queued nodes")
+
+	mu.Lock()
+	calledHigher := rpcCalled[ids[3]]
+	calledSame := rpcCalled[ids[4]]
+	mu.Unlock()
+	if calledHigher != 0 || calledSame != 0 {
+		t.Fatalf("queued higher/same version nodes must not receive upgrade RPC: higher=%d same=%d", calledHigher, calledSame)
+	}
+
+	finalSt, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finalSt.Succeeded != 3 || finalSt.Skipped != 2 {
+		t.Fatalf("expected 3 succeeded and 2 skipped, got %+v", finalSt)
+	}
+}
+
+func TestAutoManualBatchShareConcurrencyThreeAndStrictRetryValidation(t *testing.T) {
+	resetAgentUpgradeTestEnv(t)
+	stubMasterAgentTag(t, "v2.1.0", true)
+	agentUpgradeStableWindow = 30 * time.Millisecond
+	agentUpgradeConfirmTimeout = 2 * time.Second
+	agentUpgradeAutoEnabledFunc = func() bool { return true }
+
+	if err := database.InitDB(filepath.Join(t.TempDir(), "x-ui.db")); err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	t.Cleanup(func() { _ = database.CloseDB() })
+
+	svc := &NodeService{}
+	autoID := createTestAgentNode(t, svc, "mix-auto", "2.0.10", true)
+	manualID := createTestAgentNode(t, svc, "mix-manual", "2.0.10", true)
+	batchA := createTestAgentNode(t, svc, "mix-batch-a", "2.0.10", true)
+	batchB := createTestAgentNode(t, svc, "mix-batch-b", "2.0.10", true)
+	agentUpgradeOnlineFunc = func(int) bool { return true }
+
+	var maxActive atomic.Int32
+	agentUpgradeCallFunc = func(_ context.Context, nodeID int, _ agentproto.UpgradeAgentRequest, res *agentproto.UpgradeAgentResult) error {
+		sharedAgentUpgradeCoord.mu.Lock()
+		cur := int32(len(sharedAgentUpgradeCoord.active))
+		sharedAgentUpgradeCoord.mu.Unlock()
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		if nodeID == batchB {
+			return errors.New("rpc fail for retry test")
+		}
+		res.FromVersion = "2.0.10"
+		res.ToVersion = "2.1.0"
+		res.Restarting = true
+		return nil
+	}
+
+	svc.HandleAgentHello(context.Background(), autoID, "198.51.100.1", 10, agentproto.HelloPayload{AgentVersion: "2.0.10"})
+	waitForCondition(t, time.Second, func() bool {
+		n, err := svc.GetById(autoID)
+		return err == nil && n.AgentUpgradeState == AgentUpgradeStateRestarting
+	}, "auto node reaches restarting")
+
+	if _, err := svc.UpgradeAgent(context.Background(), manualID); err != nil {
+		t.Fatalf("manual UpgradeAgent: %v", err)
+	}
+
+	batch, err := svc.StartAgentUpgradeBatch(AgentUpgradeBatchRequest{NodeIDs: []int{autoID, manualID, batchA, batchB}})
+	if err != nil {
+		t.Fatalf("StartAgentUpgradeBatch: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && st.Skipped == 2 && st.Restarting == 1 && st.Queued == 1 && st.ActiveSlots == 3
+	}, "auto+manual+batch share 3 slots and dedup active nodes")
+
+	if maxActive.Load() > 3 {
+		t.Fatalf("shared concurrency exceeded 3: maxActive=%d", maxActive.Load())
+	}
+
+	svc.HandleAgentHello(context.Background(), autoID, "198.51.100.1", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+	svc.HandleAgentHello(context.Background(), manualID, "198.51.100.2", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+	svc.HandleAgentHello(context.Background(), batchA, "198.51.100.3", 10, agentproto.HelloPayload{AgentVersion: "2.1.0"})
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		st, err := svc.GetAgentUpgradeBatchStatus(batch.BatchID)
+		return err == nil && st.State == AgentUpgradeBatchStateCompleted && st.Failed == 1 && st.Succeeded == 1
+	}, "batch finishes with 1 succeeded and 1 failed")
+
+	if _, err := svc.StartAgentUpgradeBatch(AgentUpgradeBatchRequest{}); err == nil {
+		t.Fatal("empty StartAgentUpgradeBatch must be rejected")
+	}
+	if _, err := svc.RetryAgentUpgradeBatch(AgentUpgradeBatchRetryRequest{}); err == nil {
+		t.Fatal("retry without batchId must be rejected")
+	}
+	if _, err := svc.RetryAgentUpgradeBatch(AgentUpgradeBatchRetryRequest{BatchID: batch.BatchID, NodeIDs: []int{batchA}}); err == nil {
+		t.Fatal("retry targeting non-failed node from batch must be rejected")
+	}
+}

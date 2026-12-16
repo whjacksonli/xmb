@@ -249,6 +249,20 @@ func agentVersionMatchesTag(agentVersion, tag string) bool {
 	return tag != "" && strings.TrimPrefix(strings.TrimSpace(agentVersion), "v") == strings.TrimPrefix(tag, "v")
 }
 
+func agentVersionAtOrAboveTag(agentVersion, tag string) (atOrAbove bool, isHigher bool) {
+	if agentVersionMatchesTag(agentVersion, tag) {
+		return true, false
+	}
+	cmp, ok := compareAgentSemver(agentVersion, tag)
+	if !ok {
+		return false, false
+	}
+	if cmp > 0 {
+		return true, true
+	}
+	return cmp == 0, false
+}
+
 func (s *NodeService) setAgentUpgradeState(nodeID int, state, target, errMsg string) {
 	updates := map[string]any{
 		"agent_upgrade_state":  state,
@@ -738,8 +752,12 @@ func (c *agentUpgradeCoordinator) runAsyncTrack(s *NodeService, tr *agentUpgrade
 		c.finishTrack(s, nodeID, runSeq, AgentUpgradeItemSkipped, "节点已停用", false)
 		return
 	}
-	if agentVersionMatchesTag(node.AgentVersion, tr.targetTag) {
-		c.finishTrack(s, nodeID, runSeq, AgentUpgradeItemSucceeded, "", false)
+	if atOrAbove, isHigher := agentVersionAtOrAboveTag(node.AgentVersion, tr.targetTag); atOrAbove {
+		reason := "Agent 已是目标版本，已跳过"
+		if isHigher {
+			reason = "Agent 版本已高于目标版本，已跳过避免降级"
+		}
+		c.finishTrack(s, nodeID, runSeq, AgentUpgradeItemSkipped, reason, false)
 		s.setAgentUpgradeState(nodeID, "", "", "")
 		s.BroadcastNodesIfConnected()
 		return
@@ -795,7 +813,10 @@ func (s *NodeService) UpgradeAgent(ctx context.Context, nodeID int) (*model.Node
 	if !ok {
 		return nil, common.NewError("主控为开发版构建，无法确定被控端目标版本，请在被控 VPS 上使用安装命令加 --dev 手动更新")
 	}
-	if agentVersionMatchesTag(node.AgentVersion, tag) {
+	if atOrAbove, isHigher := agentVersionAtOrAboveTag(node.AgentVersion, tag); atOrAbove {
+		if isHigher {
+			return nil, common.NewError("Agent 当前版本高于主控目标版本，已跳过避免降级")
+		}
 		return nil, common.NewError("Agent 已是最新版本", strings.TrimPrefix(tag, "v"))
 	}
 	if !agentUpgradeOnlineFunc(nodeID) {
@@ -817,62 +838,96 @@ func (s *NodeService) UpgradeAgent(ctx context.Context, nodeID int) (*model.Node
 		sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemSkipped, "节点已停用", false)
 		return nil, common.NewError("节点已停用，无法升级 Agent")
 	}
-	if agentVersionMatchesTag(latestNode.AgentVersion, tag) {
-		sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemSucceeded, "", false)
-		if latestNode.InboundTags == nil {
-			latestNode.InboundTags = []string{}
+	if atOrAbove, isHigher := agentVersionAtOrAboveTag(latestNode.AgentVersion, tag); atOrAbove {
+		reason := "Agent 已是目标版本，已跳过"
+		if isHigher {
+			reason = "Agent 当前版本高于主控目标版本，已跳过避免降级"
 		}
-		return latestNode, nil
+		sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemSkipped, reason, false)
+		if isHigher {
+			return nil, common.NewError(reason)
+		}
+		return nil, common.NewError("Agent 已是最新版本", target)
 	}
 	if !agentUpgradeOnlineFunc(nodeID) {
 		sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemSkipped, "节点离线", false)
 		return nil, common.NewError("node agent is offline")
 	}
 
-	s.setAgentUpgradeState(nodeID, AgentUpgradeStateUpgrading, target, "")
-	s.BroadcastNodesIfConnected()
+	type manualUpgradeOutcome struct {
+		node *model.Node
+		err  error
+	}
+	doneCh := make(chan manualUpgradeOutcome, 1)
+	go func() {
+		s.setAgentUpgradeState(nodeID, AgentUpgradeStateUpgrading, target, "")
+		s.BroadcastNodesIfConnected()
 
-	rpcCtx := ctx
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		var cancel context.CancelFunc
-		rpcCtx, cancel = context.WithTimeout(ctx, agentUpgradeRPCTimeout)
+		rpcCtx, cancel := context.WithTimeout(context.Background(), agentUpgradeRPCTimeout)
 		defer cancel()
+		var res agentproto.UpgradeAgentResult
+		callErr := agentUpgradeCallFunc(rpcCtx, nodeID, buildUpgradeAgentRequest(tag), &res)
+		switch {
+		case callErr != nil && strings.Contains(callErr.Error(), "unsupported method"):
+			s.setAgentUpgradeState(nodeID, AgentUpgradeStateUnsupported, target, agentUpgradeUnsupportedMsg)
+			sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemUnsupported, agentUpgradeUnsupportedMsg, false)
+			callErr = common.NewError(agentUpgradeUnsupportedMsg)
+		case callErr != nil:
+			s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, target, callErr.Error())
+			sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemFailed, callErr.Error(), false)
+		case res.Restarting:
+			s.setAgentUpgradeState(nodeID, AgentUpgradeStateRestarting, target, "")
+			sharedAgentUpgradeCoord.armRestarting(s, nodeID, tr.runSeq)
+		default:
+			s.setAgentUpgradeState(nodeID, "", "", "")
+			sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemSucceeded, "", false)
+		}
+		s.BroadcastNodesIfConnected()
+		if callErr != nil {
+			doneCh <- manualUpgradeOutcome{err: callErr}
+			return
+		}
+		updated, getErr := s.GetById(nodeID)
+		if getErr != nil {
+			doneCh <- manualUpgradeOutcome{err: getErr}
+			return
+		}
+		if updated.InboundTags == nil {
+			updated.InboundTags = []string{}
+		}
+		doneCh <- manualUpgradeOutcome{node: updated}
+	}()
+
+	select {
+	case outcome := <-doneCh:
+		return outcome.node, outcome.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	}
-	var res agentproto.UpgradeAgentResult
-	callErr := agentUpgradeCallFunc(rpcCtx, nodeID, buildUpgradeAgentRequest(tag), &res)
-	switch {
-	case callErr != nil && strings.Contains(callErr.Error(), "unsupported method"):
-		s.setAgentUpgradeState(nodeID, AgentUpgradeStateUnsupported, target, agentUpgradeUnsupportedMsg)
-		sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemUnsupported, agentUpgradeUnsupportedMsg, false)
-		callErr = common.NewError(agentUpgradeUnsupportedMsg)
-	case callErr != nil:
-		s.setAgentUpgradeState(nodeID, AgentUpgradeStateFailed, target, callErr.Error())
-		sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemFailed, callErr.Error(), false)
-	case res.Restarting:
-		s.setAgentUpgradeState(nodeID, AgentUpgradeStateRestarting, target, "")
-		sharedAgentUpgradeCoord.armRestarting(s, nodeID, tr.runSeq)
-	default:
-		s.setAgentUpgradeState(nodeID, "", "", "")
-		sharedAgentUpgradeCoord.finishTrack(s, nodeID, tr.runSeq, AgentUpgradeItemSucceeded, "", false)
-	}
-	s.BroadcastNodesIfConnected()
-	if callErr != nil {
-		return nil, callErr
-	}
-	updated, err := s.GetById(nodeID)
-	if err != nil {
-		return nil, err
-	}
-	if updated.InboundTags == nil {
-		updated.InboundTags = []string{}
-	}
-	return updated, nil
 }
 
 func (s *NodeService) StartAgentUpgradeBatch(req AgentUpgradeBatchRequest) (*AgentUpgradeBatchStatus, error) {
+	if len(req.NodeIDs) == 0 {
+		return nil, common.NewError("请至少选择一个被控节点")
+	}
+	if req.Concurrency < 0 {
+		return nil, common.NewError("并发数量参数非法")
+	}
 	tag, ok := MasterAgentReleaseTag()
 	if !ok {
 		return nil, common.NewError("主控为开发版构建，无法确定被控端目标版本，请在被控 VPS 上使用安装命令加 --dev 手动更新")
+	}
+	selectedIDs := make([]int, 0, len(req.NodeIDs))
+	seen := make(map[int]struct{}, len(req.NodeIDs))
+	for _, id := range req.NodeIDs {
+		if id <= 0 {
+			return nil, common.NewError("存在非法的节点 ID")
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		selectedIDs = append(selectedIDs, id)
 	}
 	target := strings.TrimPrefix(tag, "v")
 	allNodes, err := s.GetAll()
@@ -884,31 +939,6 @@ func (s *NodeService) StartAgentUpgradeBatch(req AgentUpgradeBatchRequest) (*Age
 		if n != nil {
 			nodeByID[n.Id] = n
 		}
-	}
-
-	selectedIDs := make([]int, 0, len(req.NodeIDs))
-	seen := make(map[int]struct{}, len(req.NodeIDs))
-	if len(req.NodeIDs) > 0 {
-		for _, id := range req.NodeIDs {
-			if id <= 0 {
-				continue
-			}
-			if _, dup := seen[id]; dup {
-				continue
-			}
-			seen[id] = struct{}{}
-			selectedIDs = append(selectedIDs, id)
-		}
-	} else {
-		for _, n := range allNodes {
-			if n == nil || !n.IsAgent() {
-				continue
-			}
-			selectedIDs = append(selectedIDs, n.Id)
-		}
-	}
-	if len(selectedIDs) == 0 {
-		return nil, common.NewError("请至少选择一个被控节点")
 	}
 
 	now := time.Now().Unix()
@@ -1032,22 +1062,36 @@ func (s *NodeService) GetAgentUpgradeBatchStatus(batchID string) (*AgentUpgradeB
 }
 
 func (s *NodeService) RetryAgentUpgradeBatch(req AgentUpgradeBatchRetryRequest) (*AgentUpgradeBatchStatus, error) {
+	batchID := strings.TrimSpace(req.BatchID)
+	if batchID == "" {
+		return nil, common.NewError("必须指定要重试的批次 ID（batchId）")
+	}
+	wantFilter := make(map[int]struct{}, len(req.NodeIDs))
+	for _, id := range req.NodeIDs {
+		if id <= 0 {
+			return nil, common.NewError("存在非法的节点 ID")
+		}
+		wantFilter[id] = struct{}{}
+	}
+
 	coord := sharedAgentUpgradeCoord
 	coord.mu.Lock()
 	coord.pruneBatchesLocked()
-	batchID := strings.TrimSpace(req.BatchID)
-	if batchID == "" && len(coord.batchOrder) > 0 {
-		batchID = coord.batchOrder[len(coord.batchOrder)-1]
-	}
 	rec, ok := coord.batches[batchID]
 	if !ok || rec == nil {
 		coord.mu.Unlock()
 		return nil, common.NewError("未找到可重试的批量升级任务")
 	}
-	wantFilter := make(map[int]struct{}, len(req.NodeIDs))
-	for _, id := range req.NodeIDs {
-		if id > 0 {
-			wantFilter[id] = struct{}{}
+	failedSet := make(map[int]struct{})
+	for _, item := range rec.items {
+		if item.Status == AgentUpgradeItemFailed {
+			failedSet[item.NodeID] = struct{}{}
+		}
+	}
+	for id := range wantFilter {
+		if _, ok := failedSet[id]; !ok {
+			coord.mu.Unlock()
+			return nil, common.NewError("指定的节点不属于该批次的失败项，拒绝重试")
 		}
 	}
 	retryIDs := make([]int, 0)

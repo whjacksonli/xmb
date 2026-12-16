@@ -316,11 +316,9 @@ func (a *NodeController) upgradeNodeAgent(c *gin.Context) {
 
 func (a *NodeController) upgradeNodeAgentsBatch(c *gin.Context) {
 	var req service.AgentUpgradeBatchRequest
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
-			return
-		}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "请求参数格式错误", err)
+		return
 	}
 	res, err := a.nodeService.StartAgentUpgradeBatch(req)
 	if err != nil {
@@ -341,11 +339,9 @@ func (a *NodeController) getAgentUpgradeBatchStatus(c *gin.Context) {
 
 func (a *NodeController) retryNodeAgentsUpgradeBatch(c *gin.Context) {
 	var req service.AgentUpgradeBatchRetryRequest
-	if c.Request.ContentLength > 0 {
-		if err := c.ShouldBindJSON(&req); err != nil {
-			jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
-			return
-		}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		jsonMsg(c, "请求参数格式错误", err)
+		return
 	}
 	res, err := a.nodeService.RetryAgentUpgradeBatch(req)
 	if err != nil {
