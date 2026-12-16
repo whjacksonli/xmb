@@ -679,6 +679,7 @@ func (s *NodeService) DeleteWithOptions(ctx context.Context, id int, cascade boo
 	var deletedForwards []model.Forward
 	dirtyUpstreamNodes := make(map[int]struct{})
 	var localOps []localRelayForwardOp
+	var localMeta localBatchSyncMeta
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if cascade {
@@ -729,11 +730,12 @@ func (s *NodeService) DeleteWithOptions(ctx context.Context, id int, cascade boo
 					return err
 				}
 				for upstreamID := range dirtyUpstreamNodes {
-					if localID > 0 && upstreamID == localID {
-						continue
-					}
-					if err := s.MarkNodeDirtyTx(tx, upstreamID); err != nil {
+					rev, err := markNodeDirtyAndReadRevTx(tx, s, upstreamID)
+					if err != nil {
 						return err
+					}
+					if localID > 0 && upstreamID == localID {
+						localMeta.recordBump(rev)
 					}
 				}
 			}
@@ -778,7 +780,7 @@ func (s *NodeService) DeleteWithOptions(ctx context.Context, id int, cascade boo
 		ClearForwardProbeHistory(f.Id)
 	}
 	if len(dirtyUpstreamNodes) > 0 || len(localOps) > 0 {
-		(&ForwardService{}).syncBatchRelayChanges(ctx, dirtyUpstreamNodes, localOps)
+		(&ForwardService{}).syncBatchRelayChangesWithMeta(ctx, dirtyUpstreamNodes, localOps, localMeta)
 	}
 
 	clearAgentLiveTraffic(id)

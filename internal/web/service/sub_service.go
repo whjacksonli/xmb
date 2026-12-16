@@ -67,34 +67,22 @@ type subExternalProxy struct {
 	VlessRoute           string
 }
 
-func (s *SubService) Resolve(subID string, reqHost string) (*SubResult, error) {
-	trimmed := strings.TrimSpace(subID)
-	if trimmed == "" || len(trimmed) > 128 || hasForbiddenClientChar(trimmed) {
-		return nil, gorm.ErrRecordNotFound
-	}
-
-	db := database.GetDB()
-	var rec model.ClientRecord
-	if err := db.Where("sub_id = ?", trimmed).First(&rec).Error; err != nil {
-		return nil, err
-	}
-
+func evaluateClientSubState(db *gorm.DB, rec *model.ClientRecord, nowMs int64) (bool, string, error) {
 	var ct xray.ClientTraffic
 	ctFound := false
 	if err := db.Where("email = ?", rec.Email).First(&ct).Error; err == nil {
 		ctFound = true
-		rows := []*xray.ClientTraffic{&ct}
-		overlayGlobalTraffic(db, rows)
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+		return false, "", err
+	} else {
+		ct.Email = rec.Email
+	}
+	if err := overlayGlobalTrafficStrict(db, []*xray.ClientTraffic{&ct}); err != nil {
+		return false, "", err
 	}
 
-	up := int64(0)
-	down := int64(0)
-	if ctFound {
-		up = ct.Up
-		down = ct.Down
-	}
+	up := ct.Up
+	down := ct.Down
 	total := rec.TotalGB
 	if total == 0 && ctFound && ct.Total > 0 {
 		total = ct.Total
@@ -111,13 +99,31 @@ func (s *SubService) Resolve(subID string, reqHost string) (*SubResult, error) {
 		userInfo = fmt.Sprintf("upload=%d; download=%d; total=%d", up, down, total)
 	}
 
-	nowMs := time.Now().UnixMilli()
 	active := rec.Enable && (!ctFound || ct.Enable)
 	if total > 0 && up+down >= total {
 		active = false
 	}
 	if expiryMs > 0 && expiryMs <= nowMs {
 		active = false
+	}
+	return active, userInfo, nil
+}
+
+func (s *SubService) Resolve(subID string, reqHost string) (*SubResult, error) {
+	trimmed := strings.TrimSpace(subID)
+	if trimmed == "" || len(trimmed) > 128 || hasForbiddenClientChar(trimmed) {
+		return nil, gorm.ErrRecordNotFound
+	}
+
+	db := database.GetDB()
+	var rec model.ClientRecord
+	if err := db.Where("sub_id = ?", trimmed).First(&rec).Error; err != nil {
+		return nil, err
+	}
+
+	active, userInfo, err := evaluateClientSubState(db, &rec, time.Now().UnixMilli())
+	if err != nil {
+		return nil, err
 	}
 	if !active {
 		return &SubResult{
@@ -214,7 +220,31 @@ func (s *SubService) PreviewByEmail(email string, reqHost string) ([]SubPreviewI
 	if err != nil {
 		return nil, err
 	}
+	active, _, err := evaluateClientSubState(database.GetDB(), rec, time.Now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	if !active {
+		return []SubPreviewItem{}, nil
+	}
 	return s.resolveSubItems(rec, reqHost)
+}
+
+func encodeForwardGlobalSortRank(rank int) int {
+	if rank <= 1 {
+		return model.ForwardExplicitFirstSortIndex
+	}
+	return rank
+}
+
+func resolveForwardGlobalSort(stored int) (int, int, bool) {
+	if stored == model.ForwardExplicitFirstSortIndex {
+		return 1, -1, true
+	}
+	if stored > 1 {
+		return stored, 0, true
+	}
+	return 0, 0, false
 }
 
 func (s *SubService) SaveOrderByEmail(email string, in SubOrderSaveInput) error {
@@ -257,7 +287,9 @@ func (s *SubService) SaveOrderByEmail(email string, in SubOrderSaveInput) error 
 			return nil
 		}
 		var extRows []model.ClientExternalLink
-		_ = tx.Where("client_id = ? AND kind = ?", rec.Id, model.ExternalLinkKindLink).Find(&extRows).Error
+		if err := tx.Where("client_id = ? AND kind = ?", rec.Id, model.ExternalLinkKindLink).Find(&extRows).Error; err != nil {
+			return err
+		}
 		extIDByKey := make(map[string]int, len(extRows))
 		for _, row := range extRows {
 			extIDByKey[externalLinkItemKey(row.Value)] = row.Id
@@ -278,7 +310,7 @@ func (s *SubService) SaveOrderByEmail(email string, in SubOrderSaveInput) error 
 				fwdID, convErr := strconv.Atoi(after)
 				if convErr == nil && fwdID > 0 {
 					globalRank++
-					if uErr := tx.Model(&model.Forward{}).Where("id = ?", fwdID).Update("sub_sort_index", globalRank).Error; uErr != nil {
+					if uErr := tx.Model(&model.Forward{}).Where("id = ?", fwdID).Update("sub_sort_index", encodeForwardGlobalSortRank(globalRank)).Error; uErr != nil {
 						return uErr
 					}
 				}
@@ -425,7 +457,10 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 		}
 	}
 
-	webDomain, _ := (&SettingService{}).GetWebDomain()
+	webDomain, err := (&SettingService{}).GetWebDomain()
+	if err != nil {
+		return nil, err
+	}
 	fallbackHost := preferPublicSubHost(extractBareSubHost(reqHost), webDomain)
 	inboundSvc := InboundService{}
 
@@ -578,9 +613,9 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 			}
 			effSort := ibSort
 			subRank := 1
-			if chain.entry.SubSortIndex > 1 {
-				effSort = chain.entry.SubSortIndex
-				subRank = 0
+			if explicitRank, explicitSubRank, ok := resolveForwardGlobalSort(chain.entry.SubSortIndex); ok {
+				effSort = explicitRank
+				subRank = explicitSubRank
 			}
 			seq++
 			candidates = append(candidates, sortableSubCandidate{
@@ -640,7 +675,12 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 		if rErr != nil || strings.TrimSpace(rewritten) == "" {
 			continue
 		}
-		effSort := max(1, chain.entry.SubSortIndex)
+		effSort := 1
+		subRank := 2
+		if explicitRank, explicitSubRank, ok := resolveForwardGlobalSort(chain.entry.SubSortIndex); ok {
+			effSort = explicitRank
+			subRank = explicitSubRank
+		}
 		seq++
 		candidates = append(candidates, sortableSubCandidate{
 			item: SubPreviewItem{
@@ -655,7 +695,7 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 			},
 			tier:       0,
 			sortIndex:  effSort,
-			subRank:    2,
+			subRank:    subRank,
 			tieBreakID: seq,
 		})
 	}

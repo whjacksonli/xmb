@@ -99,17 +99,29 @@ func chunkGlobalRows(rows []model.ClientGlobalTraffic, size int) [][]model.Clien
 	return out
 }
 
-func hasGlobalTraffic(db *gorm.DB) bool {
+func hasGlobalTrafficStrict(db *gorm.DB) (bool, error) {
 	var probe []int
-	return db.Model(&model.ClientGlobalTraffic{}).Select("1").Limit(1).Find(&probe).Error == nil && len(probe) != 0
+	if err := db.Model(&model.ClientGlobalTraffic{}).Select("1").Limit(1).Find(&probe).Error; err != nil {
+		return false, err
+	}
+	return len(probe) != 0, nil
 }
 
-// overlayGlobalTraffic raises Up/Down on the given rows to the largest global
-// value any master pushed for that email. Read-path only — callers hand it
-// rows about to be serialized for display; the stored counters are untouched.
-func overlayGlobalTraffic(db *gorm.DB, rows []*xray.ClientTraffic) {
-	if len(rows) == 0 || !hasGlobalTraffic(db) {
-		return
+func hasGlobalTraffic(db *gorm.DB) bool {
+	has, err := hasGlobalTrafficStrict(db)
+	return err == nil && has
+}
+
+func overlayGlobalTrafficStrict(db *gorm.DB, rows []*xray.ClientTraffic) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	has, err := hasGlobalTrafficStrict(db)
+	if err != nil {
+		return err
+	}
+	if !has {
+		return nil
 	}
 
 	emails := make([]string, 0, len(rows))
@@ -127,8 +139,7 @@ func overlayGlobalTraffic(db *gorm.DB, rows []*xray.ClientTraffic) {
 	for _, batch := range chunkStrings(emails, sqlInChunk) {
 		var globals []model.ClientGlobalTraffic
 		if err := db.Where("email IN ?", batch).Find(&globals).Error; err != nil {
-			logger.Warning("overlayGlobalTraffic:", err)
-			return
+			return err
 		}
 		for i := range globals {
 			for _, r := range byEmail[strings.ToLower(globals[i].Email)] {
@@ -140,6 +151,13 @@ func overlayGlobalTraffic(db *gorm.DB, rows []*xray.ClientTraffic) {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func overlayGlobalTraffic(db *gorm.DB, rows []*xray.ClientTraffic) {
+	if err := overlayGlobalTrafficStrict(db, rows); err != nil {
+		logger.Warning("overlayGlobalTraffic:", err)
 	}
 }
 

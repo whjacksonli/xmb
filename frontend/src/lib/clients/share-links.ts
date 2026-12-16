@@ -70,7 +70,10 @@ export async function loadClientShareLinks(
     const fwdMsg = await HttpUtil.get<Forward[]>('/panel/api/forwards/list', undefined, {
       silent: true,
     }).catch(() => null);
-    if (fwdMsg?.success && Array.isArray(fwdMsg.obj)) {
+    if (!fwdMsg?.success || !Array.isArray(fwdMsg.obj)) {
+      return [];
+    }
+    {
       const applicableById = new Map<number, Forward>();
       for (const f of fwdMsg.obj) {
         if (f.clientId == null || f.clientId <= 0 || f.clientId === client.id) {

@@ -8,6 +8,7 @@ import {
   parseExternalProxyUriToState,
 } from '@/lib/xray/external-target-uri';
 import { UserShareModal } from '@/features/users/UserShareModal';
+import { loadClientShareLinks } from '@/lib/clients/share-links';
 import { NodeFormDrawer } from '@/features/nodes/NodeFormDrawer';
 import { EXAMPLES } from '@/generated/examples';
 import type { Node } from '@/generated/zod';
@@ -185,5 +186,48 @@ describe('external front machine, external target URI helper, and subscription p
         applyGlobal: true,
       });
     });
+  });
+
+  it('fails closed without leaking direct landing links when forwards list or subPreview fails', async () => {
+    const getSpy = vi.spyOn(HttpUtil, 'get').mockImplementation(async (url: string) => {
+      if (url === '/panel/api/forwards/list') {
+        return { success: false, msg: 'db error', obj: null };
+      }
+      if (url === '/panel/api/clients/alice/subPreview') {
+        return { success: false, msg: 'db error', obj: null };
+      }
+      if (url.startsWith('/panel/api/inbounds/get/')) {
+        throw new Error('direct inbound must not be fetched when forwards or subPreview fails');
+      }
+      return { success: true, msg: '', obj: [] };
+    });
+
+    const links = await loadClientShareLinks(
+      { id: 7, email: 'alice', inboundIds: [101] },
+      { 101: { id: 101, nodeAddress: 'secret-landing.example.com', forceDirectSub: false } },
+    );
+    expect(links).toEqual([]);
+
+    renderWithProviders(
+      <UserShareModal
+        open={true}
+        onOpenChange={vi.fn()}
+        client={{ id: 7, email: 'alice', subId: 'sub123456', inboundIds: [101] }}
+        inboundsById={{
+          101: { id: 101, nodeAddress: 'secret-landing.example.com', forceDirectSub: false },
+        }}
+        subPath="s"
+        webDomain="panel.example.com"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(getSpy).toHaveBeenCalledWith(
+        '/panel/api/clients/alice/subPreview',
+        undefined,
+        { silent: true },
+      );
+    });
+    expect(screen.queryByText(/secret-landing\.example\.com/)).toBeNull();
   });
 });

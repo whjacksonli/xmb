@@ -1072,6 +1072,14 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		return inbound, false, err
 	}
 	oldPort := oldInbound.Port
+	oldEnable := oldInbound.Enable
+	oldListen := oldInbound.Listen
+	oldProtocol := oldInbound.Protocol
+	oldSettings := oldInbound.Settings
+	oldStreamSettings := oldInbound.StreamSettings
+	oldSniffing := oldInbound.Sniffing
+	oldShareStrategy := oldInbound.ShareAddrStrategy
+	oldShareAddr := oldInbound.ShareAddr
 	inbound.NodeID = oldInbound.NodeID
 	if err := normalizeVlessFallbacks(inbound); err != nil {
 		return inbound, false, err
@@ -1091,6 +1099,7 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 
 	needRestart := false
 	var postCommitApply func()
+	var forwardCascade *forwardCascadePlan
 
 	txErr := runSerializedTx(func(tx *gorm.DB) error {
 		if err := validateVlessManagedFallbacks(tx, inbound); err != nil {
@@ -1170,44 +1179,55 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		oldInbound.Tag = resolvedTag
 		inbound.Tag = oldInbound.Tag
 
+		runtimeChanged := oldEnable != oldInbound.Enable ||
+			(oldInbound.Enable && (tag != oldInbound.Tag ||
+				oldListen != oldInbound.Listen ||
+				oldPort != oldInbound.Port ||
+				oldProtocol != oldInbound.Protocol ||
+				oldSettings != oldInbound.Settings ||
+				oldStreamSettings != oldInbound.StreamSettings ||
+				oldSniffing != oldInbound.Sniffing))
+
 		if isLocalInboundNode(oldInbound.NodeID) {
-			rt, push, _, perr := s.nodePushPlan(oldInbound)
-			if perr != nil {
-				return perr
-			}
-			if !push {
-				needRestart = true
-			} else {
-				oldSnapshot := *oldInbound
-				oldSnapshot.Tag = tag
-				var runtimeInbound *model.Inbound
-				if inbound.Enable {
-					var err2 error
-					runtimeInbound, err2 = s.buildRuntimeInboundForAPI(tx, oldInbound)
-					if err2 != nil {
-						logger.Debug("Unable to prepare runtime inbound config:", err2)
-						needRestart = true
-					}
+			if runtimeChanged {
+				rt, push, _, perr := s.nodePushPlan(oldInbound)
+				if perr != nil {
+					return perr
 				}
-				postCommitApply = func() {
-					if checker, ok := rt.(interface{ CheckAddInbound(*model.Inbound) error }); ok && runtimeInbound != nil {
-						if err2 := checker.CheckAddInbound(runtimeInbound); err2 != nil {
-							logger.Warning("Inbound", oldInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err2)
+				if !push {
+					needRestart = true
+				} else {
+					oldSnapshot := *oldInbound
+					oldSnapshot.Tag = tag
+					var runtimeInbound *model.Inbound
+					if inbound.Enable {
+						var err2 error
+						runtimeInbound, err2 = s.buildRuntimeInboundForAPI(tx, oldInbound)
+						if err2 != nil {
+							logger.Debug("Unable to prepare runtime inbound config:", err2)
 							needRestart = true
-							return
 						}
 					}
-					if err2 := rt.DelInbound(context.Background(), &oldSnapshot); err2 == nil {
-						logger.Debug("Old inbound deleted on", rt.Name(), ":", tag)
-					}
-					if runtimeInbound == nil {
-						return
-					}
-					if err2 := rt.AddInbound(context.Background(), runtimeInbound); err2 == nil {
-						logger.Debug("Updated inbound added on", rt.Name(), ":", oldInbound.Tag)
-					} else {
-						logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
-						needRestart = true
+					postCommitApply = func() {
+						if checker, ok := rt.(interface{ CheckAddInbound(*model.Inbound) error }); ok && runtimeInbound != nil {
+							if err2 := checker.CheckAddInbound(runtimeInbound); err2 != nil {
+								logger.Warning("Inbound", oldInbound.Tag, "cannot be replaced on", rt.Name(), "without a restart:", err2)
+								needRestart = true
+								return
+							}
+						}
+						if err2 := rt.DelInbound(context.Background(), &oldSnapshot); err2 == nil {
+							logger.Debug("Old inbound deleted on", rt.Name(), ":", tag)
+						}
+						if runtimeInbound == nil {
+							return
+						}
+						if err2 := rt.AddInbound(context.Background(), runtimeInbound); err2 == nil {
+							logger.Debug("Updated inbound added on", rt.Name(), ":", oldInbound.Tag)
+						} else {
+							logger.Debug("Unable to update inbound on", rt.Name(), ":", err2)
+							needRestart = true
+						}
 					}
 				}
 			}
@@ -1224,7 +1244,17 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 		if err := s.clientService.SyncInbound(tx, oldInbound.Id, newClients); err != nil {
 			return err
 		}
-		if isRemoteInboundNode(oldInbound.NodeID) {
+		if oldPort != oldInbound.Port ||
+			oldShareStrategy != oldInbound.ShareAddrStrategy ||
+			oldShareAddr != oldInbound.ShareAddr ||
+			oldListen != oldInbound.Listen {
+			plan, cErr := syncInboundForwardsEndpointTx(tx, oldInbound)
+			if cErr != nil {
+				return cErr
+			}
+			forwardCascade = plan
+		}
+		if runtimeChanged && isRemoteInboundNode(oldInbound.NodeID) {
 			if err := (&NodeService{}).MarkNodeDirtyTx(tx, *oldInbound.NodeID); err != nil {
 				return err
 			}
@@ -1237,10 +1267,8 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 	if postCommitApply != nil {
 		postCommitApply()
 	}
-	if oldPort != inbound.Port {
-		if syncErr := SyncInboundForwardsTargetPort(context.Background(), inbound.Id, inbound.Port); syncErr != nil {
-			logger.Warningf("UpdateInbound: sync forwards target port for inbound %d failed: %v", inbound.Id, syncErr)
-		}
+	if forwardCascade != nil && forwardCascade.hasUpdates() {
+		forwardCascade.dispatch(context.Background())
 	}
 	// After the rename is committed, point any routing rules / loopback outbounds
 	// in xrayTemplateConfig at the new tag (oldInbound.Tag now holds the resolved

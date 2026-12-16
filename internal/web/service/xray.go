@@ -966,6 +966,43 @@ func (s *XrayService) RestartXray(isForce bool) error {
 	return s.restartXray(isForce, false)
 }
 
+func snapshotLocalNodeSyncState() (nodeID int, rev int64, dirtyAt int64, ok bool) {
+	lid := database.LocalNodeID()
+	if lid <= 0 {
+		return 0, 0, 0, false
+	}
+	db := database.GetDB()
+	if db == nil {
+		return 0, 0, 0, false
+	}
+	var row model.Node
+	if err := db.Select("id", "config_rev", "config_dirty_at").Where("id = ?", lid).First(&row).Error; err != nil {
+		return 0, 0, 0, false
+	}
+	return lid, row.ConfigRev, row.ConfigDirtyAt, true
+}
+
+func confirmLocalNodeSyncState(nodeID int, rev int64, dirtyAt int64) {
+	if nodeID <= 0 {
+		return
+	}
+	db := database.GetDB()
+	if db == nil {
+		return
+	}
+	if rev > 0 {
+		_ = db.Model(&model.Node{}).
+			Where("id = ? AND COALESCE(applied_rev, 0) <= ?", nodeID, rev).
+			Updates(map[string]any{
+				"applied_rev": rev,
+				"last_error":  "",
+			}).Error
+	}
+	_ = db.Model(&model.Node{}).
+		Where("id = ? AND config_dirty_at = ? AND config_rev = ?", nodeID, dirtyAt, rev).
+		Update("config_dirty", false).Error
+}
+
 func (s *XrayService) restartXray(isForce, sessionDrop bool) error {
 	lock.Lock()
 	defer lock.Unlock()
@@ -975,6 +1012,7 @@ func (s *XrayService) restartXray(isForce, sessionDrop bool) error {
 	}
 	isManuallyStopped.Store(false)
 
+	localID, localRev, localDirtyAt, hasLocalSnapshot := snapshotLocalNodeSyncState()
 	xrayConfig, err := s.GetXrayConfig()
 	if err != nil {
 		return err
@@ -985,6 +1023,9 @@ func (s *XrayService) restartXray(isForce, sessionDrop bool) error {
 		if !isForce && !sessionDrop && configUnchanged && !isNeedXrayRestart.Load() {
 			result = ""
 			logger.Debug("It does not need to restart Xray")
+			if hasLocalSnapshot {
+				confirmLocalNodeSyncState(localID, localRev, localDirtyAt)
+			}
 			return nil
 		}
 		conflicts := bindConflicts(xrayConfig, p.GetConfig())
@@ -1002,6 +1043,9 @@ func (s *XrayService) restartXray(isForce, sessionDrop bool) error {
 		if !isForce && !sessionDrop && !configUnchanged && s.tryHotApply(xrayConfig) {
 			result = ""
 			logger.Info("Xray config changes applied through the core API, no restart needed")
+			if hasLocalSnapshot {
+				confirmLocalNodeSyncState(localID, localRev, localDirtyAt)
+			}
 			return nil
 		}
 		_ = p.Stop()
@@ -1014,6 +1058,9 @@ func (s *XrayService) restartXray(isForce, sessionDrop bool) error {
 	err = p.Start()
 	if err != nil {
 		return err
+	}
+	if hasLocalSnapshot {
+		confirmLocalNodeSyncState(localID, localRev, localDirtyAt)
 	}
 
 	return nil

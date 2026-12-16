@@ -188,7 +188,9 @@ func migrateExternalFrontAndSubColumns() error {
 		if err := db.Model(&model.Forward{}).Where("target_host_custom IS NULL").Update("target_host_custom", false).Error; err != nil {
 			return err
 		}
-		if err := db.Model(&model.Forward{}).Where("sub_sort_index IS NULL OR sub_sort_index < 1").Update("sub_sort_index", 1).Error; err != nil {
+		if err := db.Model(&model.Forward{}).
+			Where("sub_sort_index IS NULL OR (sub_sort_index < 1 AND sub_sort_index <> ?)", model.ForwardExplicitFirstSortIndex).
+			Update("sub_sort_index", 1).Error; err != nil {
 			return err
 		}
 	}

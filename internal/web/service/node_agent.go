@@ -404,9 +404,18 @@ func (s *NodeService) UpdateAgentNode(id int, in NodeFormInput) (*model.Node, er
 		"enable":          existing.Enable,
 		"mode":            existing.Mode,
 	}
+	nextEffectiveHost := existing.EffectivePublicHost()
+	var hostCascade *forwardCascadePlan
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(model.Node{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
+		}
+		if nextEffectiveHost != "" && nextEffectiveHost != prevEffectiveHost {
+			plan, cErr := syncLandingNodeForwardsTargetHostTx(tx, id, nextEffectiveHost)
+			if cErr != nil {
+				return cErr
+			}
+			hostCascade = plan
 		}
 		if existing.IsLocal() || existing.IsExternal() {
 			return nil
@@ -427,18 +436,15 @@ func (s *NodeService) UpdateAgentNode(id int, in NodeFormInput) (*model.Node, er
 			}
 		}
 	}
+	if hostCascade != nil && hostCascade.hasUpdates() {
+		hostCascade.dispatch(context.Background())
+	}
 	updated, err := s.GetById(id)
 	if err != nil {
 		return nil, err
 	}
 	if updated.InboundTags == nil {
 		updated.InboundTags = []string{}
-	}
-	nextEffectiveHost := updated.EffectivePublicHost()
-	if nextEffectiveHost != "" && nextEffectiveHost != prevEffectiveHost {
-		if syncErr := SyncLandingNodeForwardsTargetHost(context.Background(), id, nextEffectiveHost); syncErr != nil {
-			logger.Warningf("node update: sync forwards target host for node %d failed: %v", id, syncErr)
-		}
 	}
 	if _, _, qErr := s.ReconcileNodeQuotas(context.Background()); qErr == nil {
 		if refreshed, rErr := s.GetById(id); rErr == nil && refreshed != nil {
@@ -787,11 +793,27 @@ func (s *NodeService) HandleAgentHello(_ context.Context, nodeID int, remoteIP s
 		s.warnOnDuplicateGuid(nodeID, hello.NodeGuid)
 	}
 	db := database.GetDB()
-	publicHostBackfilled := false
+	var helloHostCascade *forwardCascadePlan
 	if remoteIP != "" {
-		res := db.Model(model.Node{}).Where("id = ? AND (public_host IS NULL OR public_host = '')", nodeID).Update("public_host", remoteIP)
-		publicHostBackfilled = res.Error == nil && res.RowsAffected > 0
-		_ = db.Model(model.Node{}).Where("id = ? AND (address IS NULL OR address = '')", nodeID).Update("address", remoteIP).Error
+		if backfillErr := db.Transaction(func(tx *gorm.DB) error {
+			res := tx.Model(model.Node{}).Where("id = ? AND (public_host IS NULL OR public_host = '')", nodeID).Update("public_host", remoteIP)
+			if res.Error != nil {
+				return res.Error
+			}
+			if err := tx.Model(model.Node{}).Where("id = ? AND (address IS NULL OR address = '')", nodeID).Update("address", remoteIP).Error; err != nil {
+				return err
+			}
+			if res.RowsAffected > 0 {
+				plan, cErr := syncLandingNodeForwardsTargetHostTx(tx, nodeID, remoteIP)
+				if cErr != nil {
+					return cErr
+				}
+				helloHostCascade = plan
+			}
+			return nil
+		}); backfillErr != nil {
+			logger.Warningf("agenthub: backfill address and sync forwards on hello for node %d failed: %v", nodeID, backfillErr)
+		}
 	}
 	if hello.SSHPort >= 1 && hello.SSHPort <= 65535 {
 		_ = db.Model(model.Node{}).
@@ -809,10 +831,8 @@ func (s *NodeService) HandleAgentHello(_ context.Context, nodeID int, remoteIP s
 				"endpoint_sync_error": "",
 			}).Error
 	}
-	if publicHostBackfilled {
-		if syncErr := SyncLandingNodeForwardsTargetHost(context.Background(), nodeID, remoteIP); syncErr != nil {
-			logger.Warningf("agenthub: sync forwards target host on hello for node %d failed: %v", nodeID, syncErr)
-		}
+	if helloHostCascade != nil && helloHostCascade.hasUpdates() {
+		helloHostCascade.dispatch(context.Background())
 	}
 	s.reconcileAgentUpgradeOnHello(nodeID, hello)
 	s.checkAndTriggerAgentConvergence(nodeID, hello.AppliedRev)
@@ -1266,19 +1286,25 @@ func (s *NodeService) SyncAgentNode(ctx context.Context, nodeID int) error {
 	}
 
 	updates := map[string]any{
-		"applied_rev": res.AppliedRev,
-		"last_error":  "",
+		"last_error": "",
 	}
 	if res.XrayState != "" {
 		updates["xray_state"] = res.XrayState
 		updates["xray_error"] = res.XrayError
 	}
-	_ = db.Model(model.Node{}).
-		Where("id = ? AND COALESCE(applied_rev, 0) <= ?", nodeID, res.AppliedRev).
-		Updates(updates).Error
-	_ = db.Model(model.Node{}).
-		Where("id = ? AND config_dirty_at = ? AND config_rev = ?", nodeID, dirtyAt, rev).
-		Update("config_dirty", false).Error
+	if res.AppliedRev > 0 {
+		updates["applied_rev"] = res.AppliedRev
+		_ = db.Model(model.Node{}).
+			Where("id = ? AND COALESCE(applied_rev, 0) <= ?", nodeID, res.AppliedRev).
+			Updates(updates).Error
+	} else {
+		_ = db.Model(model.Node{}).Where("id = ?", nodeID).Updates(updates).Error
+	}
+	if res.AppliedRev == rev {
+		_ = db.Model(model.Node{}).
+			Where("id = ? AND config_dirty_at = ? AND config_rev = ?", nodeID, dirtyAt, rev).
+			Update("config_dirty", false).Error
+	}
 	_ = s.MarkNodeInboundsAdopted(nodeID)
 
 	var after model.Node

@@ -646,6 +646,8 @@ type ForwardProbeSample struct {
 	Timestamp int64 `json:"timestamp" example:"1700000000000"`
 }
 
+const ForwardExplicitFirstSortIndex = -1
+
 type Forward struct {
 	Id               int    `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
 	RelayNodeID      int    `json:"relayNodeId" form:"relayNodeId" gorm:"column:relay_node_id;index" example:"2"`

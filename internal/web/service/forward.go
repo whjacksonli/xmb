@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -256,17 +258,18 @@ func (s *ForwardService) enrichForwardsScope(db *gorm.DB, rows []*model.Forward,
 			ids = append(ids, id)
 		}
 		var inbounds []model.Inbound
-		if err := db.Select("id", "remark", "tag", "protocol", "port", "enable", "node_id", "up", "down").Where("id IN ?", ids).Find(&inbounds).Error; err == nil {
-			for i := range inbounds {
-				ib := &inbounds[i]
-				inboundsByID[ib.Id] = ib
-				nid := localID
-				if ib.NodeID != nil && *ib.NodeID > 0 {
-					nid = *ib.NodeID
-				}
-				if nid > 0 {
-					nodeIDSet[nid] = struct{}{}
-				}
+		if err := db.Select("id", "remark", "tag", "protocol", "port", "enable", "node_id", "up", "down").Where("id IN ?", ids).Find(&inbounds).Error; err != nil {
+			return err
+		}
+		for i := range inbounds {
+			ib := &inbounds[i]
+			inboundsByID[ib.Id] = ib
+			nid := localID
+			if ib.NodeID != nil && *ib.NodeID > 0 {
+				nid = *ib.NodeID
+			}
+			if nid > 0 {
+				nodeIDSet[nid] = struct{}{}
 			}
 		}
 	}
@@ -278,10 +281,11 @@ func (s *ForwardService) enrichForwardsScope(db *gorm.DB, rows []*model.Forward,
 			ids = append(ids, id)
 		}
 		var nodes []model.Node
-		if err := db.Where("id IN ?", ids).Find(&nodes).Error; err == nil {
-			for i := range nodes {
-				nodesByID[nodes[i].Id] = &nodes[i]
-			}
+		if err := db.Where("id IN ?", ids).Find(&nodes).Error; err != nil {
+			return err
+		}
+		for i := range nodes {
+			nodesByID[nodes[i].Id] = &nodes[i]
 		}
 	}
 
@@ -292,10 +296,11 @@ func (s *ForwardService) enrichForwardsScope(db *gorm.DB, rows []*model.Forward,
 			ids = append(ids, id)
 		}
 		var clients []model.ClientRecord
-		if err := db.Select("id", "email").Where("id IN ?", ids).Find(&clients).Error; err == nil {
-			for _, c := range clients {
-				clientsByID[c.Id] = c.Email
-			}
+		if err := db.Select("id", "email").Where("id IN ?", ids).Find(&clients).Error; err != nil {
+			return err
+		}
+		for _, c := range clients {
+			clientsByID[c.Id] = c.Email
 		}
 	}
 
@@ -323,6 +328,9 @@ func (s *ForwardService) enrichForwardsScope(db *gorm.DB, rows []*model.Forward,
 
 	for _, r := range rows {
 		r.Tag = r.InboundTag()
+		if r.SubSortIndex == model.ForwardExplicitFirstSortIndex || r.SubSortIndex < 1 {
+			r.SubSortIndex = 1
+		}
 		r.LiveUp = liveUpByFwd[r.Id]
 		r.LiveDown = liveDownByFwd[r.Id]
 		if snap, ok := probesByFwd[r.Id]; ok {
@@ -934,11 +942,25 @@ func (s *ForwardService) prepareForwardFields(in ForwardFormInput, existing *mod
 	}
 
 	subSortIndex := 1
-	if existing != nil && existing.SubSortIndex >= 1 {
-		subSortIndex = existing.SubSortIndex
+	if existing != nil {
+		if existing.SubSortIndex == model.ForwardExplicitFirstSortIndex || existing.SubSortIndex >= 1 {
+			subSortIndex = existing.SubSortIndex
+		}
 	}
 	if in.SubSortIndex != nil {
-		subSortIndex = max(1, *in.SubSortIndex)
+		v := *in.SubSortIndex
+		switch {
+		case v <= 0:
+			subSortIndex = 1
+		case v == 1:
+			if existing != nil && (existing.SubSortIndex == model.ForwardExplicitFirstSortIndex || existing.SubSortIndex > 1) {
+				subSortIndex = model.ForwardExplicitFirstSortIndex
+			} else {
+				subSortIndex = 1
+			}
+		default:
+			subSortIndex = v
+		}
 	}
 	subRemark := strings.TrimSpace(in.SubRemark)
 
@@ -986,28 +1008,45 @@ func (s *ForwardService) Create(ctx context.Context, in ForwardFormInput) (*mode
 	if err != nil {
 		return nil, err
 	}
+	wantEnable := prepared.Enable
 	db := database.GetDB()
 	nodeSvc := &NodeService{}
+	var localMeta localBatchSyncMeta
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if createErr := tx.Create(prepared).Error; createErr != nil {
 			return createErr
 		}
-		return nodeSvc.MarkNodeDirtyTx(tx, prepared.RelayNodeID)
+		if !wantEnable {
+			if uErr := tx.Model(&model.Forward{}).Where("id = ?", prepared.Id).Update("enable", false).Error; uErr != nil {
+				return uErr
+			}
+			prepared.Enable = false
+		}
+		if prepared.IsActive() {
+			rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, prepared.RelayNodeID)
+			if mErr != nil {
+				return mErr
+			}
+			localMeta.recordBump(rev)
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
 
 	if prepared.IsActive() {
-		s.applyRelayInboundUpsert(ctx, prepared.RelayNodeID, prepared)
-	} else {
-		s.syncRelayProbesOnly(ctx, prepared.RelayNodeID)
+		s.applyRelayInboundUpsertWithMeta(ctx, prepared.RelayNodeID, prepared, localMeta)
 	}
 
 	created, err := s.GetByID(prepared.Id)
 	if err != nil {
 		return nil, err
 	}
-	BroadcastNodesAndForwardsIfConnected()
+	if prepared.IsActive() {
+		BroadcastNodesAndForwardsIfConnected()
+	} else {
+		s.BroadcastForwardsIfConnected()
+	}
 	return created, nil
 }
 
@@ -1025,16 +1064,16 @@ func forwardRuntimeChanged(before, after *model.Forward) bool {
 	if before == nil || after == nil {
 		return true
 	}
-	if before.RelayNodeID != after.RelayNodeID {
-		return true
-	}
 	wasActive := before.IsActive()
 	nowActive := after.IsActive()
+	if !wasActive && !nowActive {
+		return false
+	}
 	if wasActive != nowActive {
 		return true
 	}
-	if !wasActive && !nowActive {
-		return false
+	if before.RelayNodeID != after.RelayNodeID {
+		return true
 	}
 	return before.ListenPort != after.ListenPort ||
 		forwardRuntimeNetwork(before.Network) != forwardRuntimeNetwork(after.Network) ||
@@ -1059,8 +1098,12 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 
 	oldRelayNodeID := existing.RelayNodeID
 	wasActive := existing.IsActive()
+	nowActive := prepared.IsActive()
 	runtimeChanged := forwardRuntimeChanged(&existing, prepared)
+	endpointChanged := oldRelayNodeID != prepared.RelayNodeID || existing.ListenPort != prepared.ListenPort
 	nodeSvc := &NodeService{}
+	var depCascade *forwardCascadePlan
+	var localMeta localBatchSyncMeta
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		updates := map[string]any{
@@ -1087,46 +1130,95 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 		if uErr := tx.Model(&model.Forward{}).Where("id = ?", id).Updates(updates).Error; uErr != nil {
 			return uErr
 		}
-		if !runtimeChanged {
-			return nil
-		}
-		if oldRelayNodeID != prepared.RelayNodeID {
-			if mErr := nodeSvc.MarkNodeDirtyTx(tx, oldRelayNodeID); mErr != nil {
-				return mErr
+		if runtimeChanged {
+			if oldRelayNodeID != prepared.RelayNodeID {
+				if wasActive {
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, oldRelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					localMeta.recordBump(rev)
+				}
+				if nowActive {
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, prepared.RelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					localMeta.recordBump(rev)
+				}
+			} else {
+				rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, prepared.RelayNodeID)
+				if mErr != nil {
+					return mErr
+				}
+				localMeta.recordBump(rev)
 			}
 		}
-		return nodeSvc.MarkNodeDirtyTx(tx, prepared.RelayNodeID)
+		if endpointChanged {
+			plan, cErr := syncDependentForwardsEndpointTx(tx, id, prepared.RelayNodeID, prepared.ListenPort)
+			if cErr != nil {
+				return cErr
+			}
+			depCascade = plan
+		}
+		return nil
 	}); err != nil {
 		return nil, err
 	}
 
-	if runtimeChanged {
-		if oldRelayNodeID != prepared.RelayNodeID {
-			ClearForwardProbeHistory(id)
-			if wasActive {
-				s.applyRelayInboundDelete(ctx, oldRelayNodeID, existing.InboundTag())
-			} else {
-				s.syncRelayProbesOnly(ctx, oldRelayNodeID)
-			}
-			if prepared.IsActive() {
-				s.applyRelayInboundUpsert(ctx, prepared.RelayNodeID, prepared)
-			} else {
-				s.syncRelayProbesOnly(ctx, prepared.RelayNodeID)
-			}
-		} else {
-			if prepared.IsActive() {
-				s.applyRelayInboundUpdate(ctx, prepared.RelayNodeID, existing.InboundTag(), prepared)
-			} else if wasActive {
-				s.applyRelayInboundDelete(ctx, prepared.RelayNodeID, existing.InboundTag())
-			} else {
-				s.syncRelayProbesOnly(ctx, prepared.RelayNodeID)
-			}
-		}
+	if oldRelayNodeID != prepared.RelayNodeID {
+		ClearForwardProbeHistory(id)
 	}
 
-	if oldRelayNodeID != prepared.RelayNodeID || existing.ListenPort != prepared.ListenPort {
-		if syncErr := SyncDependentForwardsEndpoint(ctx, id, prepared.RelayNodeID, prepared.ListenPort); syncErr != nil {
-			logger.Warningf("forward: cascade dependent forwards endpoint for %d failed: %v", id, syncErr)
+	hasDepDirty := depCascade != nil && depCascade.hasDirty()
+	if runtimeChanged || hasDepDirty {
+		if oldRelayNodeID == prepared.RelayNodeID && !hasDepDirty {
+			if nowActive && !wasActive {
+				s.applyRelayInboundUpsertWithMeta(ctx, prepared.RelayNodeID, prepared, localMeta)
+			} else if nowActive {
+				s.applyRelayInboundUpdateWithMeta(ctx, prepared.RelayNodeID, existing.InboundTag(), prepared, localMeta)
+			} else if wasActive {
+				s.applyRelayInboundDeleteWithMeta(ctx, prepared.RelayNodeID, existing.InboundTag(), localMeta)
+			}
+		} else {
+			dirtyRelays := make(map[int]struct{})
+			var localOps []localRelayForwardOp
+			localID := database.LocalNodeID()
+			if runtimeChanged {
+				if oldRelayNodeID != prepared.RelayNodeID {
+					if wasActive {
+						dirtyRelays[oldRelayNodeID] = struct{}{}
+						if localID > 0 && oldRelayNodeID == localID {
+							localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: existing.InboundTag()})
+						}
+					}
+					if nowActive {
+						dirtyRelays[prepared.RelayNodeID] = struct{}{}
+						if localID > 0 && prepared.RelayNodeID == localID {
+							prepCopy := *prepared
+							localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{upsert: &prepCopy})
+						}
+					}
+				} else {
+					dirtyRelays[prepared.RelayNodeID] = struct{}{}
+					if localID > 0 && prepared.RelayNodeID == localID {
+						if nowActive {
+							prepCopy := *prepared
+							localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{upsert: &prepCopy})
+						} else if wasActive {
+							localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: existing.InboundTag()})
+						}
+					}
+				}
+			}
+			if depCascade != nil {
+				for rid := range depCascade.dirtyRelays {
+					dirtyRelays[rid] = struct{}{}
+				}
+				localOps = mergeLocalRelayOps(localOps, depCascade.localOps...)
+				localMeta.merge(depCascade.localMeta)
+			}
+			s.syncBatchRelayChangesWithMeta(ctx, dirtyRelays, localOps, localMeta)
 		}
 	}
 
@@ -1134,7 +1226,7 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 	if err != nil {
 		return nil, err
 	}
-	if runtimeChanged {
+	if runtimeChanged || hasDepDirty {
 		BroadcastNodesAndForwardsIfConnected()
 	} else {
 		s.BroadcastForwardsIfConnected()
@@ -1144,112 +1236,115 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 
 func (s *ForwardService) Delete(ctx context.Context, id int) error {
 	db := database.GetDB()
-	var existing model.Forward
-	if err := db.Where("id = ?", id).First(&existing).Error; err != nil {
-		return err
-	}
 	nodeSvc := &NodeService{}
+	var existing model.Forward
+	var wasActive bool
+	var localMeta localBatchSyncMeta
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		if dErr := tx.Where("id = ?", id).Delete(&model.Forward{}).Error; dErr != nil {
-			return dErr
+		if fErr := tx.Where("id = ?", id).First(&existing).Error; fErr != nil {
+			return fErr
 		}
-		return nodeSvc.MarkNodeDirtyTx(tx, existing.RelayNodeID)
+		wasActive = existing.IsActive()
+		res := tx.Where("id = ? AND relay_node_id = ?", id, existing.RelayNodeID).Delete(&model.Forward{})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return common.NewError("转发规则状态已并发变更，请重试")
+		}
+		if wasActive {
+			rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, existing.RelayNodeID)
+			if mErr != nil {
+				return mErr
+			}
+			localMeta.recordBump(rev)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}
 	ClearForwardProbeHistory(id)
-	if existing.IsActive() {
-		s.applyRelayInboundDelete(ctx, existing.RelayNodeID, existing.InboundTag())
+	if wasActive {
+		s.applyRelayInboundDeleteWithMeta(ctx, existing.RelayNodeID, existing.InboundTag(), localMeta)
+		BroadcastNodesAndForwardsIfConnected()
 	} else {
-		s.syncRelayProbesOnly(ctx, existing.RelayNodeID)
+		s.BroadcastForwardsIfConnected()
 	}
-	BroadcastNodesAndForwardsIfConnected()
 	return nil
 }
 
 func (s *ForwardService) SetEnable(ctx context.Context, id int, enable bool) (*model.Forward, error) {
 	db := database.GetDB()
-	var existing model.Forward
-	if err := db.Where("id = ?", id).First(&existing).Error; err != nil {
-		return nil, err
-	}
-	if existing.Enable == enable {
-		return s.GetByID(id)
-	}
-	wasActive := existing.IsActive()
-	existing.Enable = enable
-	if enable {
-		existing.AutoDisabled = shouldAutoDisableForward(existing.TotalBytes, existing.Up, existing.Down, existing.ExpiryTime, time.Now().UnixMilli())
-	}
-	nowActive := existing.IsActive()
-
 	nodeSvc := &NodeService{}
+	var existing model.Forward
+	var stateChanged bool
+	var nowActive bool
+	var changed bool
+	var localMeta localBatchSyncMeta
+
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		if uErr := tx.Model(&model.Forward{}).Where("id = ?", id).Updates(map[string]any{
+		if fErr := tx.Where("id = ?", id).First(&existing).Error; fErr != nil {
+			return fErr
+		}
+		if existing.Enable == enable {
+			return nil
+		}
+		externalMap, extErr := loadExternalRelayNodeSet(tx, []int{existing.RelayNodeID})
+		if extErr != nil {
+			return extErr
+		}
+		wasActive := existing.IsActive()
+		existing.Enable = enable
+		if enable {
+			if externalMap[existing.RelayNodeID] {
+				existing.AutoDisabled = false
+			} else {
+				existing.AutoDisabled = shouldAutoDisableForward(existing.TotalBytes, existing.Up, existing.Down, existing.ExpiryTime, time.Now().UnixMilli())
+			}
+		}
+		nowActive = existing.IsActive()
+		stateChanged = wasActive != nowActive
+		changed = true
+
+		res := tx.Model(&model.Forward{}).Where("id = ? AND relay_node_id = ?", id, existing.RelayNodeID).Updates(map[string]any{
 			"enable":        existing.Enable,
 			"auto_disabled": existing.AutoDisabled,
 			"updated_at":    time.Now().UnixMilli(),
-		}).Error; uErr != nil {
-			return uErr
+		})
+		if res.Error != nil {
+			return res.Error
 		}
-		return nodeSvc.MarkNodeDirtyTx(tx, existing.RelayNodeID)
-	}); err != nil {
-		return nil, err
-	}
-
-	if nowActive && !wasActive {
-		s.applyRelayInboundUpsert(ctx, existing.RelayNodeID, &existing)
-	} else if !nowActive && wasActive {
-		s.applyRelayInboundDelete(ctx, existing.RelayNodeID, existing.InboundTag())
-	}
-
-	updated, err := s.GetByID(id)
-	if err != nil {
-		return nil, err
-	}
-	BroadcastNodesAndForwardsIfConnected()
-	return updated, nil
-}
-
-func (s *ForwardService) ResetTraffic(ctx context.Context, id int) (*model.Forward, error) {
-	db := database.GetDB()
-	var existing model.Forward
-	if err := db.Where("id = ?", id).First(&existing).Error; err != nil {
-		return nil, err
-	}
-	wasActive := existing.IsActive()
-	existing.Up = 0
-	existing.Down = 0
-	existing.AutoDisabled = shouldAutoDisableForward(existing.TotalBytes, 0, 0, existing.ExpiryTime, time.Now().UnixMilli())
-	nowActive := existing.IsActive()
-
-	nodeSvc := &NodeService{}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if uErr := tx.Model(&model.Forward{}).Where("id = ?", id).Updates(map[string]any{
-			"up":            int64(0),
-			"down":          int64(0),
-			"auto_disabled": existing.AutoDisabled,
-			"updated_at":    time.Now().UnixMilli(),
-		}).Error; uErr != nil {
-			return uErr
+		if res.RowsAffected == 0 {
+			return common.NewError("转发规则状态已并发变更，请重试")
 		}
-		if nowActive != wasActive {
-			return nodeSvc.MarkNodeDirtyTx(tx, existing.RelayNodeID)
+		if stateChanged {
+			rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, existing.RelayNodeID)
+			if mErr != nil {
+				return mErr
+			}
+			localMeta.recordBump(rev)
 		}
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 
-	if nowActive && !wasActive {
-		s.applyRelayInboundUpsert(ctx, existing.RelayNodeID, &existing)
+	if !changed {
+		return s.GetByID(id)
+	}
+	if stateChanged {
+		if nowActive {
+			s.applyRelayInboundUpsertWithMeta(ctx, existing.RelayNodeID, &existing, localMeta)
+		} else {
+			s.applyRelayInboundDeleteWithMeta(ctx, existing.RelayNodeID, existing.InboundTag(), localMeta)
+		}
 	}
 
 	updated, err := s.GetByID(id)
 	if err != nil {
 		return nil, err
 	}
-	if nowActive != wasActive {
+	if stateChanged {
 		BroadcastNodesAndForwardsIfConnected()
 	} else {
 		s.BroadcastForwardsIfConnected()
@@ -1257,138 +1352,217 @@ func (s *ForwardService) ResetTraffic(ctx context.Context, id int) (*model.Forwa
 	return updated, nil
 }
 
+func (s *ForwardService) ResetTraffic(ctx context.Context, id int) (*model.Forward, error) {
+	db := database.GetDB()
+	nodeSvc := &NodeService{}
+	var existing model.Forward
+	var wasActive bool
+	var nowActive bool
+	var stateChanged bool
+	var localMeta localBatchSyncMeta
+
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if fErr := tx.Where("id = ?", id).First(&existing).Error; fErr != nil {
+			return fErr
+		}
+		externalMap, extErr := loadExternalRelayNodeSet(tx, []int{existing.RelayNodeID})
+		if extErr != nil {
+			return extErr
+		}
+		wasActive = existing.IsActive()
+		existing.Up = 0
+		existing.Down = 0
+		if externalMap[existing.RelayNodeID] {
+			existing.AutoDisabled = false
+		} else {
+			existing.AutoDisabled = shouldAutoDisableForward(existing.TotalBytes, 0, 0, existing.ExpiryTime, time.Now().UnixMilli())
+		}
+		nowActive = existing.IsActive()
+		stateChanged = wasActive != nowActive
+
+		res := tx.Model(&model.Forward{}).Where("id = ? AND relay_node_id = ?", id, existing.RelayNodeID).Updates(map[string]any{
+			"up":            int64(0),
+			"down":          int64(0),
+			"auto_disabled": existing.AutoDisabled,
+			"updated_at":    time.Now().UnixMilli(),
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return common.NewError("转发规则状态已并发变更，请重试")
+		}
+		if stateChanged {
+			rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, existing.RelayNodeID)
+			if mErr != nil {
+				return mErr
+			}
+			localMeta.recordBump(rev)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+
+	if nowActive && !wasActive {
+		s.applyRelayInboundUpsertWithMeta(ctx, existing.RelayNodeID, &existing, localMeta)
+	}
+
+	updated, err := s.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if stateChanged {
+		BroadcastNodesAndForwardsIfConnected()
+	} else {
+		s.BroadcastForwardsIfConnected()
+	}
+	return updated, nil
+}
+
+func loadExternalRelayNodeSet(db *gorm.DB, relayNodeIDs []int) (map[int]bool, error) {
+	out := make(map[int]bool)
+	if len(relayNodeIDs) == 0 {
+		return out, nil
+	}
+	uniq := make([]int, 0, len(relayNodeIDs))
+	seen := make(map[int]struct{}, len(relayNodeIDs))
+	for _, rid := range relayNodeIDs {
+		if rid <= 0 {
+			continue
+		}
+		if _, dup := seen[rid]; dup {
+			continue
+		}
+		seen[rid] = struct{}{}
+		uniq = append(uniq, rid)
+	}
+	if len(uniq) == 0 {
+		return out, nil
+	}
+	var rNodes []model.Node
+	if err := db.Select("id", "mode").Where("id IN ?", uniq).Find(&rNodes).Error; err != nil {
+		return nil, err
+	}
+	for _, rn := range rNodes {
+		if rn.IsExternal() {
+			out[rn.Id] = true
+		}
+	}
+	return out, nil
+}
+
+func mergeLocalRelayOps(dst []localRelayForwardOp, extra ...localRelayForwardOp) []localRelayForwardOp {
+	if len(extra) == 0 {
+		return dst
+	}
+	combined := append(dst, extra...)
+	idxByTag := make(map[string]int, len(combined))
+	out := make([]localRelayForwardOp, 0, len(combined))
+	for _, op := range combined {
+		tag := op.delTag
+		if op.upsert != nil {
+			tag = op.upsert.InboundTag()
+		}
+		if tag == "" {
+			continue
+		}
+		if prevIdx, ok := idxByTag[tag]; ok {
+			out[prevIdx] = op
+			continue
+		}
+		idxByTag[tag] = len(out)
+		out = append(out, op)
+	}
+	return out
+}
+
 func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*ForwardBulkResult, error) {
 	res := &ForwardBulkResult{Skipped: []ForwardBulkSkip{}}
 	if len(in.Ids) == 0 {
 		return res, nil
 	}
+	db := database.GetDB()
+	nodeSvc := &NodeService{}
+	localID := database.LocalNodeID()
 	action := strings.ToLower(strings.TrimSpace(in.Action))
+
 	switch action {
 	case "enable", "disable":
 		enable := action == "enable"
-		for _, id := range in.Ids {
-			if _, err := s.SetEnable(ctx, id, enable); err != nil {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: err.Error()})
-				continue
-			}
-			res.Updated++
-		}
-		return res, nil
-
-	case "resettraffic", "reset_traffic":
-		for _, id := range in.Ids {
-			if _, err := s.ResetTraffic(ctx, id); err != nil {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: err.Error()})
-				continue
-			}
-			res.Updated++
-		}
-		return res, nil
-
-	case "delete":
-		for _, id := range in.Ids {
-			if err := s.Delete(ctx, id); err != nil {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: err.Error()})
-				continue
-			}
-			res.Updated++
-		}
-		return res, nil
-
-	case "renew":
-		if in.AddDays <= 0 && in.AddBytes <= 0 {
-			return nil, common.NewError("续期天数或追加流量至少需要大于 0")
-		}
-		db := database.GetDB()
 		nowMs := time.Now().UnixMilli()
-		nodeSvc := &NodeService{}
 		dirtyNodes := make(map[int]struct{})
-		localID := database.LocalNodeID()
 		var localOps []localRelayForwardOp
-
-		var existingRows []model.Forward
-		if err := db.Where("id IN ?", in.Ids).Find(&existingRows).Error; err != nil {
-			return nil, err
-		}
-		byID := make(map[int]model.Forward, len(existingRows))
-		relayIDSet := make(map[int]struct{}, len(existingRows))
-		for _, r := range existingRows {
-			byID[r.Id] = r
-			relayIDSet[r.RelayNodeID] = struct{}{}
-		}
-		externalNodes := make(map[int]bool, len(relayIDSet))
-		if len(relayIDSet) > 0 {
-			rIDs := make([]int, 0, len(relayIDSet))
-			for rid := range relayIDSet {
-				rIDs = append(rIDs, rid)
-			}
-			var rNodes []model.Node
-			if err := db.Select("id", "mode").Where("id IN ?", rIDs).Find(&rNodes).Error; err == nil {
-				for _, rn := range rNodes {
-					if rn.IsExternal() {
-						externalNodes[rn.Id] = true
-					}
-				}
-			}
-		}
+		var localMeta localBatchSyncMeta
 
 		for _, id := range in.Ids {
-			f, ok := byID[id]
-			if !ok {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: gorm.ErrRecordNotFound.Error()})
-				continue
-			}
-			if externalNodes[f.RelayNodeID] {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: "自定义前置机不支持流量额度与到期时间"})
-				continue
-			}
-			wasActive := f.IsActive()
-			nextTotal := f.TotalBytes
-			if in.AddBytes > 0 {
-				if nextTotal > 0 {
-					nextTotal += in.AddBytes
-				} else {
-					nextTotal = in.AddBytes
-				}
-			}
-			nextExpiry := f.ExpiryTime
-			if in.AddDays > 0 {
-				base := max(nowMs, f.ExpiryTime)
-				nextExpiry = base + int64(in.AddDays)*86400000
-			}
-			nextAutoDisabled := shouldAutoDisableForward(nextTotal, f.Up, f.Down, nextExpiry, nowMs)
-			f.TotalBytes = nextTotal
-			f.ExpiryTime = nextExpiry
-			f.AutoDisabled = nextAutoDisabled
-			nowActive := f.IsActive()
-			stateChanged := wasActive != nowActive
+			var committed model.Forward
+			var stateChanged bool
+			var isExternal bool
+			var txLocalRev int64
 
 			if txErr := db.Transaction(func(tx *gorm.DB) error {
-				if uErr := tx.Model(&model.Forward{}).Where("id = ?", id).Updates(map[string]any{
-					"total_bytes":   nextTotal,
-					"expiry_time":   nextExpiry,
-					"auto_disabled": nextAutoDisabled,
-					"updated_at":    nowMs,
-				}).Error; uErr != nil {
-					return uErr
+				var f model.Forward
+				if fErr := tx.Where("id = ?", id).First(&f).Error; fErr != nil {
+					return fErr
+				}
+				if f.Enable == enable {
+					committed = f
+					return nil
+				}
+				extSet, extErr := loadExternalRelayNodeSet(tx, []int{f.RelayNodeID})
+				if extErr != nil {
+					return extErr
+				}
+				isExternal = extSet[f.RelayNodeID]
+				wasActive := f.IsActive()
+				f.Enable = enable
+				if enable {
+					if isExternal {
+						f.AutoDisabled = false
+					} else {
+						f.AutoDisabled = shouldAutoDisableForward(f.TotalBytes, f.Up, f.Down, f.ExpiryTime, nowMs)
+					}
+				}
+				nowActive := f.IsActive()
+				stateChanged = wasActive != nowActive
+
+				uRes := tx.Model(&model.Forward{}).
+					Where("id = ? AND relay_node_id = ?", id, f.RelayNodeID).
+					Updates(map[string]any{
+						"enable":        f.Enable,
+						"auto_disabled": f.AutoDisabled,
+						"updated_at":    nowMs,
+					})
+				if uRes.Error != nil {
+					return uRes.Error
+				}
+				if uRes.RowsAffected == 0 {
+					return common.NewError("转发规则状态已并发变更，请重试")
 				}
 				if stateChanged {
-					return nodeSvc.MarkNodeDirtyTx(tx, f.RelayNodeID)
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, f.RelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					txLocalRev = rev
 				}
+				committed = f
 				return nil
 			}); txErr != nil {
 				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: txErr.Error()})
 				continue
 			}
 
-			if stateChanged {
-				dirtyNodes[f.RelayNodeID] = struct{}{}
-				if localID > 0 && f.RelayNodeID == localID {
-					if nowActive {
-						fCopy := f
-						localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
+			if stateChanged && !isExternal {
+				dirtyNodes[committed.RelayNodeID] = struct{}{}
+				localMeta.recordBump(txLocalRev)
+				if localID > 0 && committed.RelayNodeID == localID {
+					if committed.IsActive() {
+						fCopy := committed
+						localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{upsert: &fCopy})
 					} else {
-						localOps = append(localOps, localRelayForwardOp{delTag: f.InboundTag()})
+						localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: committed.InboundTag()})
 					}
 				}
 			}
@@ -1396,7 +1570,251 @@ func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*Forwar
 		}
 
 		if len(dirtyNodes) > 0 {
-			s.syncBatchRelayChanges(ctx, dirtyNodes, localOps)
+			s.syncBatchRelayChangesWithMeta(ctx, dirtyNodes, localOps, localMeta)
+			BroadcastNodesAndForwardsIfConnected()
+		} else if res.Updated > 0 {
+			s.BroadcastForwardsIfConnected()
+		}
+		return res, nil
+
+	case "resettraffic", "reset_traffic":
+		nowMs := time.Now().UnixMilli()
+		dirtyNodes := make(map[int]struct{})
+		var localOps []localRelayForwardOp
+		var localMeta localBatchSyncMeta
+
+		for _, id := range in.Ids {
+			var committed model.Forward
+			var stateChanged bool
+			var isExternal bool
+			var txLocalRev int64
+
+			if txErr := db.Transaction(func(tx *gorm.DB) error {
+				var f model.Forward
+				if fErr := tx.Where("id = ?", id).First(&f).Error; fErr != nil {
+					return fErr
+				}
+				extSet, extErr := loadExternalRelayNodeSet(tx, []int{f.RelayNodeID})
+				if extErr != nil {
+					return extErr
+				}
+				isExternal = extSet[f.RelayNodeID]
+				wasActive := f.IsActive()
+				f.Up = 0
+				f.Down = 0
+				if isExternal {
+					f.AutoDisabled = false
+				} else {
+					f.AutoDisabled = shouldAutoDisableForward(f.TotalBytes, 0, 0, f.ExpiryTime, nowMs)
+				}
+				nowActive := f.IsActive()
+				stateChanged = wasActive != nowActive
+
+				uRes := tx.Model(&model.Forward{}).
+					Where("id = ? AND relay_node_id = ?", id, f.RelayNodeID).
+					Updates(map[string]any{
+						"up":            int64(0),
+						"down":          int64(0),
+						"auto_disabled": f.AutoDisabled,
+						"updated_at":    nowMs,
+					})
+				if uRes.Error != nil {
+					return uRes.Error
+				}
+				if uRes.RowsAffected == 0 {
+					return common.NewError("转发规则状态已并发变更，请重试")
+				}
+				if stateChanged {
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, f.RelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					txLocalRev = rev
+				}
+				committed = f
+				return nil
+			}); txErr != nil {
+				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: txErr.Error()})
+				continue
+			}
+
+			if stateChanged && !isExternal {
+				dirtyNodes[committed.RelayNodeID] = struct{}{}
+				localMeta.recordBump(txLocalRev)
+				if localID > 0 && committed.RelayNodeID == localID {
+					if committed.IsActive() {
+						fCopy := committed
+						localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{upsert: &fCopy})
+					} else {
+						localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: committed.InboundTag()})
+					}
+				}
+			}
+			res.Updated++
+		}
+
+		if len(dirtyNodes) > 0 {
+			s.syncBatchRelayChangesWithMeta(ctx, dirtyNodes, localOps, localMeta)
+			BroadcastNodesAndForwardsIfConnected()
+		} else if res.Updated > 0 {
+			s.BroadcastForwardsIfConnected()
+		}
+		return res, nil
+
+	case "delete":
+		dirtyNodes := make(map[int]struct{})
+		var localOps []localRelayForwardOp
+		var localMeta localBatchSyncMeta
+
+		for _, id := range in.Ids {
+			var deletedRow model.Forward
+			var wasActive bool
+			var isExternal bool
+			var txLocalRev int64
+
+			if txErr := db.Transaction(func(tx *gorm.DB) error {
+				var f model.Forward
+				if fErr := tx.Where("id = ?", id).First(&f).Error; fErr != nil {
+					return fErr
+				}
+				extSet, extErr := loadExternalRelayNodeSet(tx, []int{f.RelayNodeID})
+				if extErr != nil {
+					return extErr
+				}
+				isExternal = extSet[f.RelayNodeID]
+				wasActive = f.IsActive()
+				dRes := tx.Where("id = ? AND relay_node_id = ?", id, f.RelayNodeID).Delete(&model.Forward{})
+				if dRes.Error != nil {
+					return dRes.Error
+				}
+				if dRes.RowsAffected == 0 {
+					return common.NewError("转发规则状态已并发变更，请重试")
+				}
+				if wasActive {
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, f.RelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					txLocalRev = rev
+				}
+				deletedRow = f
+				return nil
+			}); txErr != nil {
+				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: txErr.Error()})
+				continue
+			}
+
+			ClearForwardProbeHistory(id)
+			if wasActive && !isExternal {
+				dirtyNodes[deletedRow.RelayNodeID] = struct{}{}
+				localMeta.recordBump(txLocalRev)
+				if localID > 0 && deletedRow.RelayNodeID == localID {
+					localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: deletedRow.InboundTag()})
+				}
+			}
+			res.Updated++
+		}
+
+		if len(dirtyNodes) > 0 {
+			s.syncBatchRelayChangesWithMeta(ctx, dirtyNodes, localOps, localMeta)
+			BroadcastNodesAndForwardsIfConnected()
+		} else if res.Updated > 0 {
+			s.BroadcastForwardsIfConnected()
+		}
+		return res, nil
+
+	case "renew":
+		if in.AddDays <= 0 && in.AddBytes <= 0 {
+			return nil, common.NewError("续期天数或追加流量至少需要大于 0")
+		}
+		nowMs := time.Now().UnixMilli()
+		dirtyNodes := make(map[int]struct{})
+		var localOps []localRelayForwardOp
+		var localMeta localBatchSyncMeta
+
+		for _, id := range in.Ids {
+			var committed model.Forward
+			var stateChanged bool
+			var txLocalRev int64
+
+			if txErr := db.Transaction(func(tx *gorm.DB) error {
+				var f model.Forward
+				if fErr := tx.Where("id = ?", id).First(&f).Error; fErr != nil {
+					return fErr
+				}
+				extSet, extErr := loadExternalRelayNodeSet(tx, []int{f.RelayNodeID})
+				if extErr != nil {
+					return extErr
+				}
+				if extSet[f.RelayNodeID] {
+					return common.NewError("自定义前置机不支持流量额度与到期时间")
+				}
+				wasActive := f.IsActive()
+				nextTotal := f.TotalBytes
+				if in.AddBytes > 0 {
+					if nextTotal > 0 {
+						nextTotal += in.AddBytes
+					} else {
+						nextTotal = in.AddBytes
+					}
+				}
+				nextExpiry := f.ExpiryTime
+				if in.AddDays > 0 {
+					base := max(nowMs, f.ExpiryTime)
+					nextExpiry = base + int64(in.AddDays)*86400000
+				}
+				nextAutoDisabled := shouldAutoDisableForward(nextTotal, f.Up, f.Down, nextExpiry, nowMs)
+				f.TotalBytes = nextTotal
+				f.ExpiryTime = nextExpiry
+				f.AutoDisabled = nextAutoDisabled
+				nowActive := f.IsActive()
+				stateChanged = wasActive != nowActive
+
+				uRes := tx.Model(&model.Forward{}).
+					Where("id = ? AND relay_node_id = ?", id, f.RelayNodeID).
+					Updates(map[string]any{
+						"total_bytes":   nextTotal,
+						"expiry_time":   nextExpiry,
+						"auto_disabled": nextAutoDisabled,
+						"updated_at":    nowMs,
+					})
+				if uRes.Error != nil {
+					return uRes.Error
+				}
+				if uRes.RowsAffected == 0 {
+					return common.NewError("转发规则状态已并发变更，请重试")
+				}
+				if stateChanged {
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, f.RelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					txLocalRev = rev
+				}
+				committed = f
+				return nil
+			}); txErr != nil {
+				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: txErr.Error()})
+				continue
+			}
+
+			if stateChanged {
+				dirtyNodes[committed.RelayNodeID] = struct{}{}
+				localMeta.recordBump(txLocalRev)
+				if localID > 0 && committed.RelayNodeID == localID {
+					if committed.IsActive() {
+						fCopy := committed
+						localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{upsert: &fCopy})
+					} else {
+						localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: committed.InboundTag()})
+					}
+				}
+			}
+			res.Updated++
+		}
+
+		if len(dirtyNodes) > 0 {
+			s.syncBatchRelayChangesWithMeta(ctx, dirtyNodes, localOps, localMeta)
 			BroadcastNodesAndForwardsIfConnected()
 		} else if res.Updated > 0 {
 			s.BroadcastForwardsIfConnected()
@@ -1407,11 +1825,15 @@ func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*Forwar
 		if in.TargetRelayNodeID <= 0 {
 			return nil, common.NewError("请选择迁移目标中转节点")
 		}
-		db := database.GetDB()
 		var targetNode model.Node
 		if err := db.Where("id = ?", in.TargetRelayNodeID).First(&targetNode).Error; err != nil {
 			return nil, common.NewError("目标中转节点不存在")
 		}
+		dirtyNodes := make(map[int]struct{})
+		var localOps []localRelayForwardOp
+		var localMeta localBatchSyncMeta
+		externalCache := map[int]bool{targetNode.Id: targetNode.IsExternal()}
+
 		for _, id := range in.Ids {
 			var f model.Forward
 			if err := db.Where("id = ?", id).First(&f).Error; err != nil {
@@ -1421,6 +1843,14 @@ func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*Forwar
 			if f.RelayNodeID == in.TargetRelayNodeID {
 				res.Updated++
 				continue
+			}
+			if _, known := externalCache[f.RelayNodeID]; !known {
+				extSet, extErr := loadExternalRelayNodeSet(db, []int{f.RelayNodeID})
+				if extErr != nil {
+					res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: extErr.Error()})
+					continue
+				}
+				externalCache[f.RelayNodeID] = extSet[f.RelayNodeID]
 			}
 			nextPort := f.ListenPort
 			if conflict, cErr := checkForwardPortConflict(in.TargetRelayNodeID, nextPort, f.Network, 0); cErr != nil {
@@ -1445,8 +1875,7 @@ func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*Forwar
 			en := f.Enable
 			forceSub := f.ForceDirectSub
 			hostCustom := f.TargetHostCustom
-			sortIdx := f.SubSortIndex
-			if _, err := s.Update(ctx, id, ForwardFormInput{
+			prepared, prepErr := s.prepareForwardFields(ForwardFormInput{
 				RelayNodeID:      in.TargetRelayNodeID,
 				ListenPort:       nextPort,
 				Network:          f.Network,
@@ -1457,18 +1886,118 @@ func (s *ForwardService) Bulk(ctx context.Context, in ForwardBulkInput) (*Forwar
 				TargetHostCustom: &hostCustom,
 				ExternalLink:     f.ExternalLink,
 				SubRemark:        f.SubRemark,
-				SubSortIndex:     &sortIdx,
 				Remark:           f.Remark,
 				ClientID:         f.ClientID,
 				TotalBytes:       f.TotalBytes,
 				ExpiryTime:       f.ExpiryTime,
 				Enable:           &en,
 				ForceDirectSub:   &forceSub,
-			}); err != nil {
-				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: err.Error()})
+			}, &f, 0)
+			if prepErr != nil {
+				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: prepErr.Error()})
 				continue
 			}
+
+			oldRelayNodeID := f.RelayNodeID
+			wasActive := f.IsActive()
+			nowActive := prepared.IsActive()
+			var depCascade *forwardCascadePlan
+			var txLocalMeta localBatchSyncMeta
+
+			if txErr := db.Transaction(func(tx *gorm.DB) error {
+				var cur model.Forward
+				if fErr := tx.Where("id = ?", id).First(&cur).Error; fErr != nil {
+					return fErr
+				}
+				if cur.RelayNodeID != oldRelayNodeID || cur.ListenPort != f.ListenPort || cur.UpdatedAt != f.UpdatedAt {
+					return common.NewError("转发规则状态已并发变更，请重试")
+				}
+				updates := map[string]any{
+					"relay_node_id":      prepared.RelayNodeID,
+					"listen_port":        prepared.ListenPort,
+					"network":            prepared.Network,
+					"target_inbound_id":  prepared.TargetInboundID,
+					"target_forward_id":  prepared.TargetForwardID,
+					"target_host":        prepared.TargetHost,
+					"target_port":        prepared.TargetPort,
+					"target_host_custom": prepared.TargetHostCustom,
+					"external_link":      prepared.ExternalLink,
+					"sub_remark":         prepared.SubRemark,
+					"sub_sort_index":     prepared.SubSortIndex,
+					"remark":             prepared.Remark,
+					"client_id":          prepared.ClientID,
+					"total_bytes":        prepared.TotalBytes,
+					"expiry_time":        prepared.ExpiryTime,
+					"enable":             prepared.Enable,
+					"force_direct_sub":   prepared.ForceDirectSub,
+					"auto_disabled":      prepared.AutoDisabled,
+					"updated_at":         time.Now().UnixMilli(),
+				}
+				uRes := tx.Model(&model.Forward{}).
+					Where("id = ? AND relay_node_id = ? AND listen_port = ?", id, oldRelayNodeID, f.ListenPort).
+					Updates(updates)
+				if uRes.Error != nil {
+					return uRes.Error
+				}
+				if uRes.RowsAffected == 0 {
+					return common.NewError("转发规则状态已并发变更，请重试")
+				}
+				if cur.IsActive() {
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, oldRelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					txLocalMeta.recordBump(rev)
+				}
+				if nowActive {
+					rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, prepared.RelayNodeID)
+					if mErr != nil {
+						return mErr
+					}
+					txLocalMeta.recordBump(rev)
+				}
+				plan, cErr := syncDependentForwardsEndpointTx(tx, id, prepared.RelayNodeID, prepared.ListenPort)
+				if cErr != nil {
+					return cErr
+				}
+				depCascade = plan
+				wasActive = cur.IsActive()
+				return nil
+			}); txErr != nil {
+				res.Skipped = append(res.Skipped, ForwardBulkSkip{Id: id, Reason: txErr.Error()})
+				continue
+			}
+
+			ClearForwardProbeHistory(id)
+			localMeta.merge(txLocalMeta)
+			if wasActive && !externalCache[oldRelayNodeID] {
+				dirtyNodes[oldRelayNodeID] = struct{}{}
+				if localID > 0 && oldRelayNodeID == localID {
+					localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: f.InboundTag()})
+				}
+			}
+			if nowActive && !targetNode.IsExternal() {
+				dirtyNodes[prepared.RelayNodeID] = struct{}{}
+				if localID > 0 && prepared.RelayNodeID == localID {
+					prepCopy := *prepared
+					localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{upsert: &prepCopy})
+				}
+			}
+			if depCascade != nil {
+				for rid := range depCascade.dirtyRelays {
+					dirtyNodes[rid] = struct{}{}
+				}
+				localOps = mergeLocalRelayOps(localOps, depCascade.localOps...)
+				localMeta.merge(depCascade.localMeta)
+			}
 			res.Updated++
+		}
+
+		if len(dirtyNodes) > 0 {
+			s.syncBatchRelayChangesWithMeta(ctx, dirtyNodes, localOps, localMeta)
+			BroadcastNodesAndForwardsIfConnected()
+		} else if res.Updated > 0 {
+			s.BroadcastForwardsIfConnected()
 		}
 		return res, nil
 
@@ -1502,6 +2031,7 @@ func (s *ForwardService) ReconcileQuotas(ctx context.Context) (int, int, error) 
 
 	nodeSvc := &NodeService{}
 	dirtyNodes := make(map[int]struct{})
+	var localMeta localBatchSyncMeta
 
 	if err := db.Transaction(func(tx *gorm.DB) error {
 		if len(toDisable) > 0 {
@@ -1535,9 +2065,11 @@ func (s *ForwardService) ReconcileQuotas(ctx context.Context) (int, int, error) 
 			}
 		}
 		for nid := range dirtyNodes {
-			if mErr := nodeSvc.MarkNodeDirtyTx(tx, nid); mErr != nil {
+			rev, mErr := markNodeDirtyAndReadRevTx(tx, nodeSvc, nid)
+			if mErr != nil {
 				return mErr
 			}
+			localMeta.recordBump(rev)
 		}
 		return nil
 	}); err != nil {
@@ -1548,24 +2080,121 @@ func (s *ForwardService) ReconcileQuotas(ctx context.Context) (int, int, error) 
 	localOps := make([]localRelayForwardOp, 0)
 	for i := range toDisable {
 		if toDisable[i].Enable && localID > 0 && toDisable[i].RelayNodeID == localID {
-			localOps = append(localOps, localRelayForwardOp{delTag: toDisable[i].InboundTag()})
+			localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{delTag: toDisable[i].InboundTag()})
 		}
 	}
 	for i := range toRestore {
 		toRestore[i].AutoDisabled = false
 		if toRestore[i].Enable && localID > 0 && toRestore[i].RelayNodeID == localID {
 			restoredCopy := toRestore[i]
-			localOps = append(localOps, localRelayForwardOp{upsert: &restoredCopy})
+			localOps = mergeLocalRelayOps(localOps, localRelayForwardOp{upsert: &restoredCopy})
 		}
 	}
-	s.syncBatchRelayChanges(ctx, dirtyNodes, localOps)
+	s.syncBatchRelayChangesWithMeta(ctx, dirtyNodes, localOps, localMeta)
 
 	BroadcastNodesAndForwardsIfConnected()
 	return len(toDisable), len(toRestore), nil
 }
 
+func filterActiveShareClients(db *gorm.DB, records []model.ClientRecord, nowMs int64) ([]model.ClientRecord, error) {
+	if len(records) == 0 {
+		return nil, nil
+	}
+	emails := make([]string, 0, len(records))
+	for _, rec := range records {
+		if rec.Email != "" {
+			emails = append(emails, rec.Email)
+		}
+	}
+	trafficByEmail := make(map[string]*xray.ClientTraffic, len(records))
+	if len(emails) > 0 {
+		var rows []xray.ClientTraffic
+		for _, batch := range chunkStrings(emails, sqlInChunk) {
+			var page []xray.ClientTraffic
+			if err := db.Where("email IN ?", batch).Find(&page).Error; err != nil {
+				return nil, err
+			}
+			rows = append(rows, page...)
+		}
+		for i := range rows {
+			trafficByEmail[strings.ToLower(rows[i].Email)] = &rows[i]
+		}
+	}
+	overlayPtrs := make([]*xray.ClientTraffic, 0, len(records))
+	foundByEmail := make(map[string]bool, len(records))
+	for _, rec := range records {
+		key := strings.ToLower(rec.Email)
+		if existing, ok := trafficByEmail[key]; ok {
+			foundByEmail[key] = true
+			overlayPtrs = append(overlayPtrs, existing)
+		} else {
+			synth := &xray.ClientTraffic{Email: rec.Email}
+			trafficByEmail[key] = synth
+			overlayPtrs = append(overlayPtrs, synth)
+		}
+	}
+	if err := overlayGlobalTrafficStrict(db, overlayPtrs); err != nil {
+		return nil, err
+	}
+
+	activeRecords := make([]model.ClientRecord, 0, len(records))
+	for _, rec := range records {
+		key := strings.ToLower(rec.Email)
+		ct := trafficByEmail[key]
+		ctFound := foundByEmail[key]
+		up := int64(0)
+		down := int64(0)
+		if ct != nil {
+			up = ct.Up
+			down = ct.Down
+		}
+		total := rec.TotalGB
+		if total == 0 && ctFound && ct.Total > 0 {
+			total = ct.Total
+		}
+		expiryMs := rec.ExpiryTime
+		if ctFound && ct.ExpiryTime != 0 {
+			expiryMs = ct.ExpiryTime
+		}
+		active := rec.Enable && (!ctFound || ct.Enable)
+		if total > 0 && up+down >= total {
+			active = false
+		}
+		if expiryMs > 0 && expiryMs <= nowMs {
+			active = false
+		}
+		if active {
+			activeRecords = append(activeRecords, rec)
+		}
+	}
+	return activeRecords, nil
+}
+
+func validateShareChainHops(hops []model.Forward, nodesByID map[int]*model.Node, nowMs int64) ([]string, bool) {
+	hopNames := make([]string, 0, len(hops))
+	for _, h := range hops {
+		hNode := nodesByID[h.RelayNodeID]
+		if hNode == nil || !hNode.Enable || hNode.QuotaExceeded {
+			return nil, false
+		}
+		if !h.Enable || h.AutoDisabled {
+			return nil, false
+		}
+		if !hNode.IsExternal() && shouldAutoDisableForward(h.TotalBytes, h.Up, h.Down, h.ExpiryTime, nowMs) {
+			return nil, false
+		}
+		if name := strings.TrimSpace(hNode.Name); name != "" {
+			hopNames = append(hopNames, name)
+		} else {
+			hopNames = append(hopNames, fmt.Sprintf("#%d", h.RelayNodeID))
+		}
+	}
+	return hopNames, true
+}
+
 func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLink, error) {
 	db := database.GetDB()
+	nowMs := time.Now().UnixMilli()
 	var fwd model.Forward
 	if err := db.Where("id = ?", id).First(&fwd).Error; err != nil {
 		return nil, err
@@ -1607,6 +2236,9 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 
 	var relayNode model.Node
 	if err := db.Where("id = ?", fwd.RelayNodeID).First(&relayNode).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return []ForwardShareLink{}, nil
+		}
 		return nil, err
 	}
 
@@ -1617,10 +2249,13 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 		}
 	}
 
-	webDomain, _ := (&SettingService{}).GetWebDomain()
+	webDomain, err := (&SettingService{}).GetWebDomain()
+	if err != nil {
+		return nil, err
+	}
 	fallbackHost := preferPublicSubHost(extractBareSubHost(reqHost), webDomain)
 	relayHost := relayNode.EffectivePublicHost()
-	if relayHost == "" {
+	if relayHost == "" && relayNode.IsLocal() {
 		relayHost = fallbackHost
 	}
 	if relayHost == "" {
@@ -1631,23 +2266,20 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 		nodesByID := make(map[int]*model.Node, len(hopNodeIDs))
 		if len(hopNodeIDs) > 0 {
 			var nodes []model.Node
-			if db.Where("id IN ?", hopNodeIDs).Find(&nodes).Error == nil {
-				for i := range nodes {
-					nodesByID[nodes[i].Id] = &nodes[i]
-				}
+			if err := db.Where("id IN ?", hopNodeIDs).Find(&nodes).Error; err != nil {
+				return nil, err
 			}
+			for i := range nodes {
+				nodesByID[nodes[i].Id] = &nodes[i]
+			}
+		}
+		hopNames, ok := validateShareChainHops(hops, nodesByID, nowMs)
+		if !ok {
+			return []ForwardShareLink{}, nil
 		}
 		parsedExt, pErr := ParseExternalProxyURI(terminalExternalFwd.ExternalLink)
 		if pErr != nil {
 			return []ForwardShareLink{}, nil
-		}
-		hopNames := make([]string, 0, len(hops))
-		for _, h := range hops {
-			if n := nodesByID[h.RelayNodeID]; n != nil && strings.TrimSpace(n.Name) != "" {
-				hopNames = append(hopNames, strings.TrimSpace(n.Name))
-			} else {
-				hopNames = append(hopNames, fmt.Sprintf("#%d", h.RelayNodeID))
-			}
 		}
 		remark := strings.TrimSpace(fwd.SubRemark)
 		if remark == "" {
@@ -1669,7 +2301,20 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 		if scopedClientID != nil && *scopedClientID > 0 {
 			ownerID = *scopedClientID
 			var rec model.ClientRecord
-			if db.Select("id", "email").Where("id = ?", ownerID).First(&rec).Error == nil && rec.Email != "" {
+			if err := db.Where("id = ?", ownerID).First(&rec).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return []ForwardShareLink{}, nil
+				}
+				return nil, err
+			}
+			active, _, stErr := evaluateClientSubState(db, &rec, nowMs)
+			if stErr != nil {
+				return nil, stErr
+			}
+			if !active {
+				return []ForwardShareLink{}, nil
+			}
+			if rec.Email != "" {
 				ownerLabel = rec.Email
 			}
 		}
@@ -1685,6 +2330,12 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 
 	var ib model.Inbound
 	if err := db.Where("id = ?", terminalInboundID).First(&ib).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return []ForwardShareLink{}, nil
+		}
+		return nil, err
+	}
+	if !ib.Enable {
 		return []ForwardShareLink{}, nil
 	}
 	landingID := database.LocalNodeID()
@@ -1697,21 +2348,24 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 	nodesByID := make(map[int]*model.Node, len(hopNodeIDs))
 	if len(hopNodeIDs) > 0 {
 		var nodes []model.Node
-		if db.Where("id IN ?", hopNodeIDs).Find(&nodes).Error == nil {
-			for i := range nodes {
-				nodesByID[nodes[i].Id] = &nodes[i]
-			}
+		if err := db.Where("id IN ?", hopNodeIDs).Find(&nodes).Error; err != nil {
+			return nil, err
+		}
+		for i := range nodes {
+			nodesByID[nodes[i].Id] = &nodes[i]
 		}
 	}
+	hopNames, ok := validateShareChainHops(hops, nodesByID, nowMs)
+	if !ok {
+		return []ForwardShareLink{}, nil
+	}
 	landingNode := nodesByID[landingID]
-
-	hopNames := make([]string, 0, len(hops))
-	for _, h := range hops {
-		if n := nodesByID[h.RelayNodeID]; n != nil && strings.TrimSpace(n.Name) != "" {
-			hopNames = append(hopNames, strings.TrimSpace(n.Name))
-		} else {
-			hopNames = append(hopNames, fmt.Sprintf("#%d", h.RelayNodeID))
+	if ib.NodeID != nil && *ib.NodeID > 0 {
+		if landingNode == nil || !landingNode.Enable || landingNode.QuotaExceeded {
+			return []ForwardShareLink{}, nil
 		}
+	} else if landingNode != nil && landingNode.QuotaExceeded {
+		return []ForwardShareLink{}, nil
 	}
 	remark := strings.TrimSpace(fwd.SubRemark)
 	if remark == "" {
@@ -1723,7 +2377,10 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 	if scopedClientID != nil && *scopedClientID > 0 {
 		q = q.Where("client_id = ?", *scopedClientID)
 	}
-	if err := q.Order("client_id ASC").Find(&links).Error; err != nil || len(links) == 0 {
+	if err := q.Order("client_id ASC").Find(&links).Error; err != nil {
+		return nil, err
+	}
+	if len(links) == 0 {
 		return []ForwardShareLink{}, nil
 	}
 
@@ -1736,6 +2393,10 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 
 	var records []model.ClientRecord
 	if err := db.Where("id IN ? AND enable = ?", clientIDs, true).Order("id ASC").Find(&records).Error; err != nil {
+		return nil, err
+	}
+	records, err = filterActiveShareClients(db, records, nowMs)
+	if err != nil {
 		return nil, err
 	}
 
@@ -1802,17 +2463,25 @@ func (s *ForwardService) BroadcastForwardsIfConnected() {
 	FlushPanelBroadcastNow(panelBroadcastForwards | panelBroadcastAlerts)
 }
 
-func (s *ForwardService) applyRelayInboundUpsert(ctx context.Context, relayNodeID int, fwd *model.Forward) {
+func (s *ForwardService) applyRelayInboundUpsertWithMeta(ctx context.Context, relayNodeID int, fwd *model.Forward, localMeta localBatchSyncMeta) {
 	node, err := (&NodeService{}).GetById(relayNodeID)
 	if err != nil || node == nil || node.QuotaExceeded || node.IsExternal() {
 		return
 	}
 	if node.IsLocal() {
-		s.applyLocalMasterForwardUpsert(node.Id, fwd)
+		if fwd == nil {
+			return
+		}
+		fCopy := *fwd
+		s.applyLocalMasterForwardBatchWithMeta(node.Id, []localRelayForwardOp{{upsert: &fCopy}}, localMeta)
 		return
 	}
 	hub := agenthub.GetGlobal()
 	if hub == nil || !hub.IsOnline(relayNodeID) {
+		return
+	}
+	if node.AppliedRev <= 0 || node.AppliedRev < node.ConfigRev-1 {
+		_ = (&NodeService{}).SyncAgentNode(ctx, relayNodeID)
 		return
 	}
 	probes := s.BuildNodeProbeTargets(relayNodeID)
@@ -1830,17 +2499,25 @@ func (s *ForwardService) applyRelayInboundUpsert(ctx context.Context, relayNodeI
 	_ = (&NodeService{}).SyncAgentNode(ctx, relayNodeID)
 }
 
-func (s *ForwardService) applyRelayInboundUpdate(ctx context.Context, relayNodeID int, oldTag string, fwd *model.Forward) {
+func (s *ForwardService) applyRelayInboundUpdateWithMeta(ctx context.Context, relayNodeID int, oldTag string, fwd *model.Forward, localMeta localBatchSyncMeta) {
 	node, err := (&NodeService{}).GetById(relayNodeID)
 	if err != nil || node == nil || node.QuotaExceeded || node.IsExternal() {
 		return
 	}
 	if node.IsLocal() {
-		s.applyLocalMasterForwardUpsert(node.Id, fwd)
+		if fwd == nil {
+			return
+		}
+		fCopy := *fwd
+		s.applyLocalMasterForwardBatchWithMeta(node.Id, []localRelayForwardOp{{upsert: &fCopy}}, localMeta)
 		return
 	}
 	hub := agenthub.GetGlobal()
 	if hub == nil || !hub.IsOnline(relayNodeID) {
+		return
+	}
+	if node.AppliedRev <= 0 || node.AppliedRev < node.ConfigRev-1 {
+		_ = (&NodeService{}).SyncAgentNode(ctx, relayNodeID)
 		return
 	}
 	probes := s.BuildNodeProbeTargets(relayNodeID)
@@ -1860,17 +2537,24 @@ func (s *ForwardService) applyRelayInboundUpdate(ctx context.Context, relayNodeI
 	_ = (&NodeService{}).SyncAgentNode(ctx, relayNodeID)
 }
 
-func (s *ForwardService) applyRelayInboundDelete(ctx context.Context, relayNodeID int, tag string) {
+func (s *ForwardService) applyRelayInboundDeleteWithMeta(ctx context.Context, relayNodeID int, tag string, localMeta localBatchSyncMeta) {
 	node, err := (&NodeService{}).GetById(relayNodeID)
 	if err != nil || node == nil || node.IsExternal() {
 		return
 	}
 	if node.IsLocal() {
-		s.applyLocalMasterForwardDelete(node.Id, tag)
+		if tag == "" {
+			return
+		}
+		s.applyLocalMasterForwardBatchWithMeta(node.Id, []localRelayForwardOp{{delTag: tag}}, localMeta)
 		return
 	}
 	hub := agenthub.GetGlobal()
 	if hub == nil || !hub.IsOnline(relayNodeID) {
+		return
+	}
+	if node.AppliedRev <= 0 || node.AppliedRev < node.ConfigRev-1 {
+		_ = (&NodeService{}).SyncAgentNode(ctx, relayNodeID)
 		return
 	}
 	probes := s.BuildNodeProbeTargets(relayNodeID)
@@ -1888,17 +2572,6 @@ func (s *ForwardService) applyRelayInboundDelete(ctx context.Context, relayNodeI
 	_ = (&NodeService{}).SyncAgentNode(ctx, relayNodeID)
 }
 
-func (s *ForwardService) syncRelayProbesOnly(ctx context.Context, relayNodeID int) {
-	node, err := (&NodeService{}).GetById(relayNodeID)
-	if err != nil || node == nil || node.IsLocal() || node.IsExternal() {
-		return
-	}
-	hub := agenthub.GetGlobal()
-	if hub != nil && hub.IsOnline(relayNodeID) {
-		_ = (&NodeService{}).SyncAgentNode(ctx, relayNodeID)
-	}
-}
-
 func (s *ForwardService) markRelayNodeHotSynced(nodeID int, rev int64, dirtyAt int64, appliedRev int64) {
 	if appliedRev <= 0 {
 		appliedRev = rev
@@ -1910,9 +2583,19 @@ func (s *ForwardService) markRelayNodeHotSynced(nodeID int, rev int64, dirtyAt i
 			"applied_rev": appliedRev,
 			"last_error":  "",
 		}).Error
-	_ = db.Model(&model.Node{}).
-		Where("id = ? AND config_dirty_at = ? AND config_rev = ?", nodeID, dirtyAt, rev).
-		Update("config_dirty", false).Error
+	if appliedRev == rev {
+		_ = db.Model(&model.Node{}).
+			Where("id = ? AND config_dirty_at = ? AND config_rev = ?", nodeID, dirtyAt, rev).
+			Update("config_dirty", false).Error
+	}
+	var after model.Node
+	if err := db.Model(&model.Node{}).Select("config_rev", "config_dirty").Where("id = ?", nodeID).First(&after).Error; err == nil {
+		if after.ConfigDirty || after.ConfigRev != appliedRev {
+			if hub := agenthub.GetGlobal(); hub != nil {
+				hub.TriggerSync(nodeID)
+			}
+		}
+	}
 }
 
 type localRelayForwardOp struct {
@@ -1920,7 +2603,81 @@ type localRelayForwardOp struct {
 	delTag string
 }
 
+type localBatchSyncMeta struct {
+	expectedRev int64
+	revBumps    int64
+}
+
+func (m *localBatchSyncMeta) recordBump(rev int64) {
+	if rev <= 0 {
+		return
+	}
+	if rev > m.expectedRev {
+		m.expectedRev = rev
+	}
+	m.revBumps++
+}
+
+func (m *localBatchSyncMeta) merge(other localBatchSyncMeta) {
+	if other.revBumps <= 0 {
+		return
+	}
+	if other.expectedRev > m.expectedRev {
+		m.expectedRev = other.expectedRev
+	}
+	m.revBumps += other.revBumps
+}
+
+func markNodeDirtyAndReadRevTx(tx *gorm.DB, nodeSvc *NodeService, nodeID int) (int64, error) {
+	if err := nodeSvc.MarkNodeDirtyTx(tx, nodeID); err != nil {
+		return 0, err
+	}
+	if localID := database.LocalNodeID(); localID <= 0 || nodeID != localID {
+		return 0, nil
+	}
+	var row model.Node
+	if err := tx.Select("config_rev").Where("id = ?", nodeID).First(&row).Error; err != nil {
+		return 0, err
+	}
+	return row.ConfigRev, nil
+}
+
+type localForwardHotOps struct {
+	applyRouting func(routing []byte) error
+	delInbound   func(tag string) error
+	addInbound   func(inbound []byte) error
+	close        func()
+}
+
+var (
+	localForwardApplyMu sync.Mutex
+
+	openLocalForwardHotAPI = func() (*localForwardHotOps, bool, error) {
+		proc := currentXrayProcess()
+		if proc == nil || !proc.IsRunning() {
+			return nil, false, nil
+		}
+		api := &xray.XrayAPI{}
+		if err := api.Init(proc.GetAPIPort()); err != nil {
+			return nil, true, err
+		}
+		return &localForwardHotOps{
+			applyRouting: api.ApplyRoutingConfig,
+			delInbound:   api.DelInbound,
+			addInbound:   api.AddInbound,
+			close:        api.Close,
+		}, true, nil
+	}
+	loadLocalForwardXrayConfig = func() (*xray.Config, error) {
+		return (&XrayService{}).GetXrayConfig()
+	}
+)
+
 func (s *ForwardService) syncBatchRelayChanges(ctx context.Context, dirtyRelayNodeIDs map[int]struct{}, localOps []localRelayForwardOp) {
+	s.syncBatchRelayChangesWithMeta(ctx, dirtyRelayNodeIDs, localOps, localBatchSyncMeta{})
+}
+
+func (s *ForwardService) syncBatchRelayChangesWithMeta(ctx context.Context, dirtyRelayNodeIDs map[int]struct{}, localOps []localRelayForwardOp, localMeta localBatchSyncMeta) {
 	if len(dirtyRelayNodeIDs) == 0 {
 		return
 	}
@@ -1932,7 +2689,7 @@ func (s *ForwardService) syncBatchRelayChanges(ctx context.Context, dirtyRelayNo
 			continue
 		}
 		if node.IsLocal() {
-			s.applyLocalMasterForwardBatch(node.Id, localOps)
+			s.applyLocalMasterForwardBatchWithMeta(node.Id, localOps, localMeta)
 			continue
 		}
 		if hub != nil && hub.IsOnline(relayNodeID) {
@@ -1944,167 +2701,300 @@ func (s *ForwardService) syncBatchRelayChanges(ctx context.Context, dirtyRelayNo
 }
 
 func (s *ForwardService) applyLocalMasterForwardBatch(localNodeID int, ops []localRelayForwardOp) {
+	s.applyLocalMasterForwardBatchWithMeta(localNodeID, ops, localBatchSyncMeta{})
+}
+
+func (s *ForwardService) applyLocalMasterForwardBatchWithMeta(localNodeID int, ops []localRelayForwardOp, meta localBatchSyncMeta) {
+	deduped := mergeLocalRelayOps(nil, ops...)
+	if len(deduped) == 0 {
+		return
+	}
+
+	localForwardApplyMu.Lock()
+	defer localForwardApplyMu.Unlock()
+
 	db := database.GetDB()
-	_ = db.Model(&model.Node{}).Where("id = ?", localNodeID).Updates(map[string]any{
-		"applied_rev":  gorm.Expr("config_rev"),
-		"config_dirty": false,
-	}).Error
-	if len(ops) == 0 {
-		return
-	}
-	hasUpsert := false
-	for _, op := range ops {
-		if op.upsert != nil {
-			hasUpsert = true
-			break
-		}
-	}
-	proc := currentXrayProcess()
-	if proc == nil || !proc.IsRunning() {
-		if hasUpsert {
-			(&XrayService{}).SetToNeedRestart()
-			go s.ProbeLocalRelayForwards(context.Background())
-		}
-		return
-	}
-	var api xray.XrayAPI
-	if initErr := api.Init(proc.GetAPIPort()); initErr != nil {
+	var localNode model.Node
+	if err := db.Select("id", "enable", "quota_exceeded", "config_rev", "applied_rev", "config_dirty", "config_dirty_at").
+		Where("id = ?", localNodeID).
+		First(&localNode).Error; err != nil {
 		(&XrayService{}).SetToNeedRestart()
 		return
 	}
-	defer api.Close()
 
-	fullCfg, cfgErr := (&XrayService{}).GetXrayConfig()
-	if hasUpsert && cfgErr == nil && fullCfg != nil && len(fullCfg.RouterConfig) > 0 {
-		_ = api.ApplyRoutingConfig(fullCfg.RouterConfig)
+	quotaSuspended := !localNode.Enable || localNode.QuotaExceeded
+	fwdIDs := make([]int, 0, len(deduped))
+	for _, op := range deduped {
+		tag := op.delTag
+		if op.upsert != nil {
+			tag = op.upsert.InboundTag()
+		}
+		if fid, ok := parseForwardIDFromTag(tag); ok {
+			fwdIDs = append(fwdIDs, fid)
+		}
 	}
-	needRestart := false
-	for _, op := range ops {
+	liveByID := make(map[int]model.Forward, len(fwdIDs))
+	if len(fwdIDs) > 0 && !quotaSuspended {
+		var liveRows []model.Forward
+		if err := db.Where("id IN ? AND relay_node_id = ?", fwdIDs, localNodeID).Find(&liveRows).Error; err != nil {
+			logger.Warning("local forward hot apply reload forwards failed, scheduling xray restart:", err)
+			(&XrayService{}).SetToNeedRestart()
+			return
+		}
+		for _, r := range liveRows {
+			liveByID[r.Id] = r
+		}
+	}
+
+	effectiveOps := make([]localRelayForwardOp, 0, len(deduped))
+	hasEffectiveUpsert := false
+	for _, op := range deduped {
+		tag := op.delTag
+		if op.upsert != nil {
+			tag = op.upsert.InboundTag()
+		}
+		if tag == "" {
+			continue
+		}
+		if quotaSuspended {
+			effectiveOps = append(effectiveOps, localRelayForwardOp{delTag: tag})
+			continue
+		}
+		if fid, ok := parseForwardIDFromTag(tag); ok {
+			if live, exists := liveByID[fid]; exists && live.IsActive() {
+				liveCopy := live
+				effectiveOps = append(effectiveOps, localRelayForwardOp{upsert: &liveCopy})
+				hasEffectiveUpsert = true
+			} else {
+				effectiveOps = append(effectiveOps, localRelayForwardOp{delTag: tag})
+			}
+			continue
+		}
 		if op.delTag != "" {
-			if delErr := api.DelInbound(op.delTag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
-				needRestart = true
+			effectiveOps = append(effectiveOps, localRelayForwardOp{delTag: op.delTag})
+		}
+	}
+
+	versionExact := meta.expectedRev > 0 &&
+		meta.revBumps > 0 &&
+		localNode.ConfigRev == meta.expectedRev &&
+		localNode.AppliedRev+meta.revBumps >= localNode.ConfigRev
+	canConfirm := !quotaSuspended && versionExact && !isNeedXrayRestart.Load()
+
+	api, running, initErr := openLocalForwardHotAPI()
+	if !running {
+		(&XrayService{}).SetToNeedRestart()
+		return
+	}
+	if initErr != nil || api == nil {
+		logger.Warning("local forward hot apply API init failed, scheduling xray restart:", initErr)
+		(&XrayService{}).SetToNeedRestart()
+		return
+	}
+	if api.close != nil {
+		defer api.close()
+	}
+
+	fullCfg, cfgErr := loadLocalForwardXrayConfig()
+	if cfgErr != nil || fullCfg == nil {
+		logger.Warning("local forward hot apply load xray config failed, scheduling xray restart:", cfgErr)
+		(&XrayService{}).SetToNeedRestart()
+		return
+	}
+
+	applyFailed := false
+	if hasEffectiveUpsert && len(fullCfg.RouterConfig) > 0 {
+		if rErr := api.applyRouting(fullCfg.RouterConfig); rErr != nil {
+			logger.Warning("local forward batch ApplyRoutingConfig failed, scheduling xray restart:", rErr)
+			applyFailed = true
+		}
+	}
+	for _, op := range effectiveOps {
+		if op.delTag != "" {
+			if delErr := api.delInbound(op.delTag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
+				logger.Warning("local forward batch DelInbound failed, scheduling xray restart:", delErr)
+				applyFailed = true
 			}
 		}
 		if op.upsert != nil {
 			rawIb, mErr := json.Marshal(op.upsert.GenXrayInboundConfig())
 			if mErr != nil {
-				needRestart = true
+				logger.Warning("local forward batch marshal inbound failed, scheduling xray restart:", mErr)
+				applyFailed = true
 				continue
 			}
-			_ = api.DelInbound(op.upsert.InboundTag())
-			if addErr := api.AddInbound(rawIb); addErr != nil {
+			if delErr := api.delInbound(op.upsert.InboundTag()); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
+				logger.Warning("local forward batch pre-upsert DelInbound failed, scheduling xray restart:", delErr)
+				applyFailed = true
+				continue
+			}
+			if addErr := api.addInbound(rawIb); addErr != nil {
 				logger.Warning("local forward batch AddInbound failed, scheduling xray restart:", addErr)
-				needRestart = true
+				applyFailed = true
 			}
 		}
 	}
-	if !hasUpsert && cfgErr == nil && fullCfg != nil && len(fullCfg.RouterConfig) > 0 {
-		_ = api.ApplyRoutingConfig(fullCfg.RouterConfig)
+	if !hasEffectiveUpsert && len(fullCfg.RouterConfig) > 0 {
+		if rErr := api.applyRouting(fullCfg.RouterConfig); rErr != nil {
+			logger.Warning("local forward batch post-delete ApplyRoutingConfig failed, scheduling xray restart:", rErr)
+			applyFailed = true
+		}
 	}
-	if needRestart {
+	if applyFailed || !canConfirm {
 		(&XrayService{}).SetToNeedRestart()
+		return
 	}
-	if hasUpsert {
+
+	confirmLocalNodeSyncState(localNodeID, localNode.ConfigRev, localNode.ConfigDirtyAt)
+	var after model.Node
+	if err := db.Select("config_rev", "config_dirty").Where("id = ?", localNodeID).First(&after).Error; err == nil {
+		if after.ConfigDirty || after.ConfigRev != localNode.ConfigRev {
+			(&XrayService{}).SetToNeedRestart()
+		}
+	}
+	if hasEffectiveUpsert {
 		go s.ProbeLocalRelayForwards(context.Background())
 	}
 }
 
-func (s *ForwardService) applyLocalMasterForwardUpsert(localNodeID int, fwd *model.Forward) {
-	db := database.GetDB()
-	_ = db.Model(&model.Node{}).Where("id = ?", localNodeID).Updates(map[string]any{
-		"applied_rev":  gorm.Expr("config_rev"),
-		"config_dirty": false,
-	}).Error
+type forwardCascadePlan struct {
+	dirtyRelays  map[int]struct{}
+	localOps     []localRelayForwardOp
+	localMeta    localBatchSyncMeta
+	updatedCount int
+}
 
-	proc := currentXrayProcess()
-	if proc == nil || !proc.IsRunning() {
-		(&XrayService{}).SetToNeedRestart()
-		go s.ProbeLocalRelayForwards(context.Background())
+func (p *forwardCascadePlan) hasUpdates() bool {
+	return p != nil && p.updatedCount > 0
+}
+
+func (p *forwardCascadePlan) hasDirty() bool {
+	return p != nil && (len(p.dirtyRelays) > 0 || len(p.localOps) > 0)
+}
+
+func (p *forwardCascadePlan) dispatch(ctx context.Context) {
+	if p == nil || p.updatedCount == 0 {
 		return
 	}
+	fwdSvc := &ForwardService{}
+	if len(p.dirtyRelays) > 0 || len(p.localOps) > 0 {
+		fwdSvc.syncBatchRelayChangesWithMeta(ctx, p.dirtyRelays, p.localOps, p.localMeta)
+		BroadcastNodesAndForwardsIfConnected()
+		return
+	}
+	fwdSvc.BroadcastForwardsIfConnected()
+}
 
-	rawIb, err := json.Marshal(fwd.GenXrayInboundConfig())
+func syncInboundForwardsEndpointTx(tx *gorm.DB, ib *model.Inbound) (*forwardCascadePlan, error) {
+	plan := &forwardCascadePlan{dirtyRelays: make(map[int]struct{})}
+	if tx == nil || ib == nil || ib.Id <= 0 || ib.Port < 1 || ib.Port > 65535 {
+		return plan, nil
+	}
+	var forwards []model.Forward
+	if err := tx.Where("target_inbound_id = ?", ib.Id).Find(&forwards).Error; err != nil {
+		return nil, err
+	}
+	if len(forwards) == 0 {
+		return plan, nil
+	}
+	var landingNode *model.Node
+	landingID := database.LocalNodeID()
+	if ib.NodeID != nil && *ib.NodeID > 0 {
+		landingID = *ib.NodeID
+	}
+	if landingID > 0 {
+		var ln model.Node
+		if err := tx.Where("id = ?", landingID).First(&ln).Error; err == nil {
+			landingNode = &ln
+		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
+
+	relayIDs := make([]int, 0, len(forwards))
+	for _, f := range forwards {
+		relayIDs = append(relayIDs, f.RelayNodeID)
+	}
+	externalNodes, err := loadExternalRelayNodeSet(tx, relayIDs)
 	if err != nil {
-		(&XrayService{}).SetToNeedRestart()
-		return
+		return nil, err
 	}
-	fullCfg, cfgErr := (&XrayService{}).GetXrayConfig()
-	var api xray.XrayAPI
-	if initErr := api.Init(proc.GetAPIPort()); initErr != nil {
-		(&XrayService{}).SetToNeedRestart()
-		return
-	}
-	defer api.Close()
 
-	if cfgErr == nil && fullCfg != nil && len(fullCfg.RouterConfig) > 0 {
-		_ = api.ApplyRoutingConfig(fullCfg.RouterConfig)
+	nowMs := time.Now().UnixMilli()
+	localID := database.LocalNodeID()
+	for i := range forwards {
+		f := &forwards[i]
+		nextHost := f.TargetHost
+		nextPort := ib.Port
+		if !f.TargetHostCustom {
+			if autoHost, _, epErr := resolveInboundTargetEndpoint(ib, landingNode, f.RelayNodeID); epErr == nil && autoHost != "" {
+				nextHost = autoHost
+			}
+		}
+		if nextHost == f.TargetHost && nextPort == f.TargetPort {
+			continue
+		}
+		if err := tx.Model(&model.Forward{}).Where("id = ?", f.Id).Updates(map[string]any{
+			"target_host": nextHost,
+			"target_port": nextPort,
+			"updated_at":  nowMs,
+		}).Error; err != nil {
+			return nil, err
+		}
+		f.TargetHost = nextHost
+		f.TargetPort = nextPort
+		plan.updatedCount++
+		if f.IsActive() && !externalNodes[f.RelayNodeID] {
+			plan.dirtyRelays[f.RelayNodeID] = struct{}{}
+			if localID > 0 && f.RelayNodeID == localID {
+				fCopy := *f
+				plan.localOps = mergeLocalRelayOps(plan.localOps, localRelayForwardOp{upsert: &fCopy})
+			}
+		}
 	}
-	_ = api.DelInbound(fwd.InboundTag())
-	if addErr := api.AddInbound(rawIb); addErr != nil {
-		logger.Warning("local forward hot AddInbound failed, scheduling xray restart:", addErr)
-		(&XrayService{}).SetToNeedRestart()
+
+	nodeSvc := &NodeService{}
+	for rid := range plan.dirtyRelays {
+		rev, err := markNodeDirtyAndReadRevTx(tx, nodeSvc, rid)
+		if err != nil {
+			return nil, err
+		}
+		plan.localMeta.recordBump(rev)
 	}
-	go s.ProbeLocalRelayForwards(context.Background())
+	return plan, nil
 }
 
-func (s *ForwardService) applyLocalMasterForwardDelete(localNodeID int, tag string) {
-	db := database.GetDB()
-	_ = db.Model(&model.Node{}).Where("id = ?", localNodeID).Updates(map[string]any{
-		"applied_rev":  gorm.Expr("config_rev"),
-		"config_dirty": false,
-	}).Error
-
-	proc := currentXrayProcess()
-	if proc == nil || !proc.IsRunning() {
-		return
-	}
-	var api xray.XrayAPI
-	if initErr := api.Init(proc.GetAPIPort()); initErr != nil {
-		(&XrayService{}).SetToNeedRestart()
-		return
-	}
-	defer api.Close()
-
-	if delErr := api.DelInbound(tag); delErr != nil && !xray.IsMissingHandlerErr(delErr) {
-		(&XrayService{}).SetToNeedRestart()
-		return
-	}
-	if fullCfg, cfgErr := (&XrayService{}).GetXrayConfig(); cfgErr == nil && fullCfg != nil && len(fullCfg.RouterConfig) > 0 {
-		_ = api.ApplyRoutingConfig(fullCfg.RouterConfig)
-	}
-}
-
-func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, newPublicHost string) error {
-	if landingNodeID <= 0 || strings.TrimSpace(newPublicHost) == "" {
-		return nil
+func syncLandingNodeForwardsTargetHostTx(tx *gorm.DB, landingNodeID int, newPublicHost string) (*forwardCascadePlan, error) {
+	plan := &forwardCascadePlan{dirtyRelays: make(map[int]struct{})}
+	if tx == nil || landingNodeID <= 0 || strings.TrimSpace(newPublicHost) == "" {
+		return plan, nil
 	}
 	normHost, err := normalizeForwardTargetHost(newPublicHost)
 	if err != nil {
-		return nil
+		return plan, nil
 	}
-	db := database.GetDB()
+
 	var inboundIDs []int
-	q := db.Model(&model.Inbound{}).Select("id")
+	q := tx.Model(&model.Inbound{}).Select("id")
 	if landingNodeID == database.LocalNodeID() {
 		q = q.Where("node_id = ? OR node_id IS NULL OR node_id <= 0", landingNodeID)
 	} else {
 		q = q.Where("node_id = ?", landingNodeID)
 	}
 	if err := q.Where("share_addr_strategy <> 'custom' OR share_addr = ''").Pluck("id", &inboundIDs).Error; err != nil {
-		return err
+		return nil, err
 	}
 
 	var relayFwdIDs []int
-	if err := db.Model(&model.Forward{}).Select("id").Where("relay_node_id = ?", landingNodeID).Pluck("id", &relayFwdIDs).Error; err != nil {
-		return err
+	if err := tx.Model(&model.Forward{}).Select("id").Where("relay_node_id = ?", landingNodeID).Pluck("id", &relayFwdIDs).Error; err != nil {
+		return nil, err
 	}
-
 	if len(inboundIDs) == 0 && len(relayFwdIDs) == 0 {
-		return nil
+		return plan, nil
 	}
 
 	var forwards []model.Forward
-	fq := db.Where("target_host <> ? AND COALESCE(target_host_custom, ?) = ?", normHost, false, false)
+	fq := tx.Where("target_host <> ? AND COALESCE(target_host_custom, ?) = ?", normHost, false, false)
 	switch {
 	case len(inboundIDs) > 0 && len(relayFwdIDs) > 0:
 		fq = fq.Where("target_inbound_id IN ? OR target_forward_id IN ?", inboundIDs, relayFwdIDs)
@@ -2114,57 +3004,60 @@ func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, n
 		fq = fq.Where("target_forward_id IN ?", relayFwdIDs)
 	}
 	if err := fq.Find(&forwards).Error; err != nil {
-		return err
+		return nil, err
 	}
 	if len(forwards) == 0 {
-		return nil
+		return plan, nil
 	}
+
 	fwdIDs := make([]int, 0, len(forwards))
-	dirtyRelays := make(map[int]struct{})
+	relayIDs := make([]int, 0, len(forwards))
 	for _, f := range forwards {
 		fwdIDs = append(fwdIDs, f.Id)
-		dirtyRelays[f.RelayNodeID] = struct{}{}
+		relayIDs = append(relayIDs, f.RelayNodeID)
 	}
-	nodeSvc := &NodeService{}
-	fwdSvc := &ForwardService{}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.Forward{}).Where("id IN ?", fwdIDs).Updates(map[string]any{
-			"target_host": normHost,
-			"updated_at":  time.Now().UnixMilli(),
-		}).Error; err != nil {
-			return err
-		}
-		for rid := range dirtyRelays {
-			if err := nodeSvc.MarkNodeDirtyTx(tx, rid); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
+	externalNodes, err := loadExternalRelayNodeSet(tx, relayIDs)
+	if err != nil {
+		return nil, err
 	}
+	if err := tx.Model(&model.Forward{}).Where("id IN ?", fwdIDs).Updates(map[string]any{
+		"target_host": normHost,
+		"updated_at":  time.Now().UnixMilli(),
+	}).Error; err != nil {
+		return nil, err
+	}
+
 	localID := database.LocalNodeID()
-	localOps := make([]localRelayForwardOp, 0)
 	for i := range forwards {
 		forwards[i].TargetHost = normHost
-		if forwards[i].IsActive() && localID > 0 && forwards[i].RelayNodeID == localID {
-			fCopy := forwards[i]
-			localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
+		plan.updatedCount++
+		if forwards[i].IsActive() && !externalNodes[forwards[i].RelayNodeID] {
+			plan.dirtyRelays[forwards[i].RelayNodeID] = struct{}{}
+			if localID > 0 && forwards[i].RelayNodeID == localID {
+				fCopy := forwards[i]
+				plan.localOps = mergeLocalRelayOps(plan.localOps, localRelayForwardOp{upsert: &fCopy})
+			}
 		}
 	}
-	fwdSvc.syncBatchRelayChanges(ctx, dirtyRelays, localOps)
-	fwdSvc.BroadcastForwardsIfConnected()
-	return nil
+	nodeSvc := &NodeService{}
+	for rid := range plan.dirtyRelays {
+		rev, err := markNodeDirtyAndReadRevTx(tx, nodeSvc, rid)
+		if err != nil {
+			return nil, err
+		}
+		plan.localMeta.recordBump(rev)
+	}
+	return plan, nil
 }
 
-func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, newRelayNodeID int, newListenPort int) error {
-	if targetForwardID <= 0 || newRelayNodeID <= 0 || newListenPort < 1 || newListenPort > 65535 {
-		return nil
+func syncDependentForwardsEndpointTx(tx *gorm.DB, targetForwardID int, newRelayNodeID int, newListenPort int) (*forwardCascadePlan, error) {
+	plan := &forwardCascadePlan{dirtyRelays: make(map[int]struct{})}
+	if tx == nil || targetForwardID <= 0 || newRelayNodeID <= 0 || newListenPort < 1 || newListenPort > 65535 {
+		return plan, nil
 	}
-	db := database.GetDB()
 	var relayNode model.Node
-	if err := db.Where("id = ?", newRelayNodeID).First(&relayNode).Error; err != nil {
-		return err
+	if err := tx.Where("id = ?", newRelayNodeID).First(&relayNode).Error; err != nil {
+		return nil, err
 	}
 	rawHost := relayNode.EffectivePublicHost()
 	normHost := ""
@@ -2175,61 +3068,94 @@ func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, new
 	}
 
 	var dependents []model.Forward
-	if err := db.Where("target_forward_id = ?", targetForwardID).Find(&dependents).Error; err != nil {
-		return err
+	if err := tx.Where("target_forward_id = ?", targetForwardID).Find(&dependents).Error; err != nil {
+		return nil, err
 	}
 	if len(dependents) == 0 {
-		return nil
+		return plan, nil
 	}
-	toUpdate := make([]model.Forward, 0, len(dependents))
+
+	relayIDs := make([]int, 0, len(dependents))
 	for _, dep := range dependents {
+		relayIDs = append(relayIDs, dep.RelayNodeID)
+	}
+	externalNodes, err := loadExternalRelayNodeSet(tx, relayIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	nowMs := time.Now().UnixMilli()
+	localID := database.LocalNodeID()
+	for i := range dependents {
+		dep := &dependents[i]
 		nextHost := dep.TargetHost
 		if !dep.TargetHostCustom && normHost != "" {
 			nextHost = normHost
 		}
-		if nextHost != dep.TargetHost || newListenPort != dep.TargetPort {
-			dep.TargetHost = nextHost
-			dep.TargetPort = newListenPort
-			toUpdate = append(toUpdate, dep)
+		if nextHost == dep.TargetHost && newListenPort == dep.TargetPort {
+			continue
+		}
+		if err := tx.Model(&model.Forward{}).Where("id = ?", dep.Id).Updates(map[string]any{
+			"target_host": nextHost,
+			"target_port": newListenPort,
+			"updated_at":  nowMs,
+		}).Error; err != nil {
+			return nil, err
+		}
+		dep.TargetHost = nextHost
+		dep.TargetPort = newListenPort
+		plan.updatedCount++
+		if dep.IsActive() && !externalNodes[dep.RelayNodeID] {
+			plan.dirtyRelays[dep.RelayNodeID] = struct{}{}
+			if localID > 0 && dep.RelayNodeID == localID {
+				fCopy := *dep
+				plan.localOps = mergeLocalRelayOps(plan.localOps, localRelayForwardOp{upsert: &fCopy})
+			}
 		}
 	}
-	if len(toUpdate) == 0 {
-		return nil
-	}
+
 	nodeSvc := &NodeService{}
-	fwdSvc := &ForwardService{}
-	dirtyRelays := make(map[int]struct{})
+	for rid := range plan.dirtyRelays {
+		rev, err := markNodeDirtyAndReadRevTx(tx, nodeSvc, rid)
+		if err != nil {
+			return nil, err
+		}
+		plan.localMeta.recordBump(rev)
+	}
+	return plan, nil
+}
+
+func SyncLandingNodeForwardsTargetHost(ctx context.Context, landingNodeID int, newPublicHost string) error {
+	db := database.GetDB()
+	var plan *forwardCascadePlan
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		nowMs := time.Now().UnixMilli()
-		for _, dep := range toUpdate {
-			if err := tx.Model(&model.Forward{}).Where("id = ?", dep.Id).Updates(map[string]any{
-				"target_host": dep.TargetHost,
-				"target_port": dep.TargetPort,
-				"updated_at":  nowMs,
-			}).Error; err != nil {
-				return err
-			}
-			dirtyRelays[dep.RelayNodeID] = struct{}{}
+		p, err := syncLandingNodeForwardsTargetHostTx(tx, landingNodeID, newPublicHost)
+		if err != nil {
+			return err
 		}
-		for rid := range dirtyRelays {
-			if err := nodeSvc.MarkNodeDirtyTx(tx, rid); err != nil {
-				return err
-			}
-		}
+		plan = p
 		return nil
 	}); err != nil {
 		return err
 	}
-	localID := database.LocalNodeID()
-	localOps := make([]localRelayForwardOp, 0)
-	for i := range toUpdate {
-		if toUpdate[i].IsActive() && localID > 0 && toUpdate[i].RelayNodeID == localID {
-			fCopy := toUpdate[i]
-			localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
+	plan.dispatch(ctx)
+	return nil
+}
+
+func SyncDependentForwardsEndpoint(ctx context.Context, targetForwardID int, newRelayNodeID int, newListenPort int) error {
+	db := database.GetDB()
+	var plan *forwardCascadePlan
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		p, err := syncDependentForwardsEndpointTx(tx, targetForwardID, newRelayNodeID, newListenPort)
+		if err != nil {
+			return err
 		}
+		plan = p
+		return nil
+	}); err != nil {
+		return err
 	}
-	fwdSvc.syncBatchRelayChanges(ctx, dirtyRelays, localOps)
-	fwdSvc.BroadcastForwardsIfConnected()
+	plan.dispatch(ctx)
 	return nil
 }
 
@@ -2238,45 +3164,53 @@ func SyncInboundForwardsTargetPort(ctx context.Context, inboundID int, newPort i
 		return nil
 	}
 	db := database.GetDB()
-	var forwards []model.Forward
-	if err := db.Where("target_inbound_id = ? AND target_port <> ?", inboundID, newPort).Find(&forwards).Error; err != nil {
-		return err
-	}
-	if len(forwards) == 0 {
-		return nil
-	}
-	nodeSvc := &NodeService{}
-	fwdSvc := &ForwardService{}
-	dirtyRelays := make(map[int]struct{})
-	for _, f := range forwards {
-		dirtyRelays[f.RelayNodeID] = struct{}{}
-	}
+	plan := &forwardCascadePlan{dirtyRelays: make(map[int]struct{})}
 	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.Forward{}).Where("target_inbound_id = ?", inboundID).Updates(map[string]any{
+		var forwards []model.Forward
+		if err := tx.Where("target_inbound_id = ? AND target_port <> ?", inboundID, newPort).Find(&forwards).Error; err != nil {
+			return err
+		}
+		if len(forwards) == 0 {
+			return nil
+		}
+		relayIDs := make([]int, 0, len(forwards))
+		for _, f := range forwards {
+			relayIDs = append(relayIDs, f.RelayNodeID)
+		}
+		externalNodes, err := loadExternalRelayNodeSet(tx, relayIDs)
+		if err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Forward{}).Where("target_inbound_id = ? AND target_port <> ?", inboundID, newPort).Updates(map[string]any{
 			"target_port": newPort,
 			"updated_at":  time.Now().UnixMilli(),
 		}).Error; err != nil {
 			return err
 		}
-		for rid := range dirtyRelays {
-			if err := nodeSvc.MarkNodeDirtyTx(tx, rid); err != nil {
+		localID := database.LocalNodeID()
+		for i := range forwards {
+			forwards[i].TargetPort = newPort
+			plan.updatedCount++
+			if forwards[i].IsActive() && !externalNodes[forwards[i].RelayNodeID] {
+				plan.dirtyRelays[forwards[i].RelayNodeID] = struct{}{}
+				if localID > 0 && forwards[i].RelayNodeID == localID {
+					fCopy := forwards[i]
+					plan.localOps = mergeLocalRelayOps(plan.localOps, localRelayForwardOp{upsert: &fCopy})
+				}
+			}
+		}
+		nodeSvc := &NodeService{}
+		for rid := range plan.dirtyRelays {
+			rev, err := markNodeDirtyAndReadRevTx(tx, nodeSvc, rid)
+			if err != nil {
 				return err
 			}
+			plan.localMeta.recordBump(rev)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	localID := database.LocalNodeID()
-	localOps := make([]localRelayForwardOp, 0)
-	for i := range forwards {
-		forwards[i].TargetPort = newPort
-		if forwards[i].IsActive() && localID > 0 && forwards[i].RelayNodeID == localID {
-			fCopy := forwards[i]
-			localOps = append(localOps, localRelayForwardOp{upsert: &fCopy})
-		}
-	}
-	fwdSvc.syncBatchRelayChanges(ctx, dirtyRelays, localOps)
-	fwdSvc.BroadcastForwardsIfConnected()
+	plan.dispatch(ctx)
 	return nil
 }

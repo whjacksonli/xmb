@@ -65,6 +65,19 @@ func (a *InboundController) validateInboundNodeAssignment(inbound *model.Inbound
 	return nil
 }
 
+func triggerAgentSyncIfDirty(nodeID *int) {
+	if database.IsLocalNodeID(nodeID) {
+		return
+	}
+	_, _, dirty, _, err := (&service.NodeService{}).NodeSyncState(*nodeID)
+	if err != nil || !dirty {
+		return
+	}
+	if hub := agenthub.GetGlobal(); hub != nil {
+		hub.TriggerSync(*nodeID)
+	}
+}
+
 func triggerAgentSyncIfNeeded(nodeID *int) {
 	if database.IsLocalNodeID(nodeID) {
 		return
@@ -302,8 +315,8 @@ func (a *InboundController) updateInbound(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	triggerAgentSyncIfNeeded(prevNodeID)
-	triggerAgentSyncIfNeeded(inbound.NodeID)
+	triggerAgentSyncIfDirty(prevNodeID)
+	triggerAgentSyncIfDirty(inbound.NodeID)
 	jsonMsgObj(c, I18nWeb(c, "pages.inbounds.toasts.inboundUpdateSuccess"), inbound, nil)
 	if needRestart {
 		a.xrayService.SetToNeedRestart()

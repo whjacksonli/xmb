@@ -80,6 +80,11 @@ export function UserShareModal({
         setBaselineKeys(list.map((it) => it.key));
         return;
       }
+      if (msg && !msg.success) {
+        setItems([]);
+        setBaselineKeys([]);
+        return;
+      }
       const fallbackUrls = await loadClientShareLinks(client, inboundsById);
       const fallbackItems: SubPreviewItem[] = fallbackUrls.map((lk, idx) => {
         const parts = parseLinkParts(lk);
