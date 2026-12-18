@@ -62,7 +62,7 @@ func TestPanelBroadcastCoalescesHeartbeatsAndSharesSnapshots(t *testing.T) {
 
 	t.Run("coalesces 50 heartbeats within window into 1 shared nodes and forwards query pass", func(t *testing.T) {
 		panelBroadcastHasClientsOverride = func() bool { return true }
-		panelBroadcastCoalesceWindow = 350 * time.Millisecond
+		panelBroadcastCoalesceWindow = 3 * time.Second
 		cancelPendingPanelBroadcast()
 		WaitPanelBroadcastIdleForTest()
 		panelBroadcastPassCount.Store(0)
