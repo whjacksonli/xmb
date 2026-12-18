@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/whjacksonli/xmb/v2/internal/database/model"
@@ -89,7 +90,7 @@ func TestInitDB_LegacySQLiteUpgradeAndRepeatedMigration(t *testing.T) {
 		)`,
 		`CREATE TABLE nodes (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
-			name TEXT UNIQUE,
+			name TEXT,
 			remark TEXT,
 			scheme TEXT,
 			address TEXT,
@@ -97,23 +98,26 @@ func TestInitDB_LegacySQLiteUpgradeAndRepeatedMigration(t *testing.T) {
 			base_path TEXT,
 			api_token TEXT,
 			enable NUMERIC DEFAULT 1,
-			mode TEXT DEFAULT '',
+			mode TEXT DEFAULT "",
 			agent_token_hash TEXT,
-			status TEXT DEFAULT 'unknown'
+			guid TEXT,
+			status TEXT DEFAULT "unknown"
 		)`,
-		`INSERT INTO nodes (id, name, remark, scheme, address, port, base_path, api_token, enable, mode, agent_token_hash, status)
-		 VALUES (2, 'hk-legacy', 'v1 agent node', 'https', '198.51.100.20', 443, '/', '', 0, 'agent', 'deadbeef', 'offline')`,
+		`CREATE UNIQUE INDEX idx_nodes_name ON nodes(name)`,
+		`CREATE INDEX idx_nodes_guid ON nodes(guid)`,
+		`INSERT INTO nodes (id, name, remark, scheme, address, port, base_path, api_token, enable, mode, agent_token_hash, guid, status)
+		 VALUES (2, 'hk-legacy', 'v1 agent node', 'https', '198.51.100.20', 443, '/', '', 0, 'agent', 'deadbeef', 'legacy-hk-guid', 'offline')`,
 		`CREATE TABLE inbounds (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			user_id INTEGER,
-			up INTEGER DEFAULT 0,
-			down INTEGER DEFAULT 0,
-			total INTEGER DEFAULT 0,
+			up INTEGER,
+			down INTEGER,
+			total INTEGER,
 			remark TEXT,
 			sub_sort_index INTEGER DEFAULT 1,
-			enable NUMERIC DEFAULT 1,
-			expiry_time INTEGER DEFAULT 0,
-			traffic_reset TEXT DEFAULT 'never',
+			enable NUMERIC,
+			expiry_time INTEGER,
+			traffic_reset TEXT DEFAULT "never",
 			last_traffic_reset_time INTEGER DEFAULT 0,
 			listen TEXT,
 			port INTEGER,
@@ -122,7 +126,10 @@ func TestInitDB_LegacySQLiteUpgradeAndRepeatedMigration(t *testing.T) {
 			stream_settings TEXT,
 			tag TEXT UNIQUE,
 			sniffing TEXT,
-			node_id INTEGER
+			node_id INTEGER,
+			share_addr_strategy TEXT DEFAULT "node",
+			share_addr TEXT,
+			origin_node_guid TEXT
 		)`,
 		`INSERT INTO inbounds (id, user_id, up, down, remark, sub_sort_index, enable, port, protocol, settings, stream_settings, tag, sniffing, node_id)
 		 VALUES (10, 1, 4096, 8192, 'legacy-local-vless', 1, 1, 8443, 'vless', '{"clients":[]}', '{"network":"tcp"}', 'in-8443', '{}', NULL)`,
@@ -130,7 +137,7 @@ func TestInitDB_LegacySQLiteUpgradeAndRepeatedMigration(t *testing.T) {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			relay_node_id INTEGER,
 			listen_port INTEGER,
-			network TEXT DEFAULT 'tcp,udp',
+			network TEXT DEFAULT "tcp,udp",
 			target_inbound_id INTEGER,
 			target_host TEXT,
 			target_port INTEGER,
@@ -151,6 +158,9 @@ func TestInitDB_LegacySQLiteUpgradeAndRepeatedMigration(t *testing.T) {
 		 (2, 2, 30002, 'tcp', NULL, '203.0.113.99', 9443, 'legacy-fwd-disabled', 0, 512, 256, 0, 1, 1700000001000, 1700000001000)`,
 	}
 	for _, stmt := range legacyDDLAndSeed {
+		if strings.HasPrefix(stmt, "CREATE TABLE ") {
+			stmt = strings.Join(strings.Fields(stmt), " ")
+		}
 		if _, err := rawDB.Exec(stmt); err != nil {
 			_ = rawDB.Close()
 			t.Fatalf("seed legacy sqlite statement failed: %v\nSQL: %s", err, stmt)
@@ -212,7 +222,7 @@ func TestInitDB_LegacySQLiteUpgradeAndRepeatedMigration(t *testing.T) {
 		if err := gdb.First(&legacyNode, 2).Error; err != nil {
 			t.Fatalf("load legacy agent node: %v", err)
 		}
-		if legacyNode.Name != "hk-legacy" || legacyNode.Address != "198.51.100.20" || legacyNode.Enable {
+		if legacyNode.Name != "hk-legacy" || legacyNode.Guid != "legacy-hk-guid" || legacyNode.Address != "198.51.100.20" || legacyNode.Enable {
 			t.Fatalf("legacy node core data altered: %+v", legacyNode)
 		}
 		if legacyNode.QuotaBytes != 0 || legacyNode.QuotaMode != "both" || legacyNode.QuotaResetDay != 1 || legacyNode.QuotaAction != "alert" || legacyNode.QuotaExceeded {
@@ -349,7 +359,7 @@ func TestInitDB_LegacySQLiteUpgradeAndRepeatedMigration(t *testing.T) {
 		if err := gdb2.First(&node2, 2).Error; err != nil {
 			t.Fatalf("reload node 2: %v", err)
 		}
-		if node2.QuotaBytes != int64(500)<<30 ||
+		if node2.Guid != "legacy-hk-guid" || node2.QuotaBytes != int64(500)<<30 ||
 			node2.QuotaMode != "out" ||
 			node2.QuotaResetDay != 15 ||
 			node2.QuotaAction != "disable" ||

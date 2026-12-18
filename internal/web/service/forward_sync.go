@@ -465,7 +465,7 @@ func (s *ForwardService) applyLocalMasterForwardBatchWithMeta(localNodeID int, o
 		}
 	}
 	if hasEffectiveUpsert {
-		go s.ProbeLocalRelayForwards(context.Background())
+		s.startLocalRelayProbe()
 	}
 }
 

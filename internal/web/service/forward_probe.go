@@ -24,8 +24,9 @@ type ForwardProbeSnapshot struct {
 }
 
 var (
-	forwardProbeMu  sync.RWMutex
-	forwardProbeMap = make(map[int][]model.ForwardProbeSample)
+	localRelayProbes sync.WaitGroup
+	forwardProbeMu   sync.RWMutex
+	forwardProbeMap  = make(map[int][]model.ForwardProbeSample)
 )
 
 func computeForwardProbeSummary(samples []model.ForwardProbeSample) (latencyMs int, lossPct int, consecutiveFails int) {
@@ -81,6 +82,7 @@ func ClearForwardProbeHistory(forwardID int) {
 }
 
 func ResetAllForwardProbesForTest() {
+	localRelayProbes.Wait()
 	forwardProbeMu.Lock()
 	clear(forwardProbeMap)
 	forwardProbeMu.Unlock()
@@ -183,6 +185,12 @@ func (s *ForwardService) BuildNodeProbeTargets(nodeID int) []agentproto.ProbeTar
 		})
 	}
 	return targets
+}
+
+func (s *ForwardService) startLocalRelayProbe() {
+	localRelayProbes.Go(func() {
+		s.ProbeLocalRelayForwards(context.Background())
+	})
 }
 
 func (s *ForwardService) ProbeLocalRelayForwards(ctx context.Context) {

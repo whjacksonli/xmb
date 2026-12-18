@@ -75,7 +75,7 @@ func (s *NodeService) applyNodeQuotaStateChange(ctx context.Context, n model.Nod
 		} else {
 			xraySvc.SetToNeedRestart()
 		}
-		go (&ForwardService{}).ProbeLocalRelayForwards(context.Background())
+		(&ForwardService{}).startLocalRelayProbe()
 		return
 	}
 	if !n.Enable {
