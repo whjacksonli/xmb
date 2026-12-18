@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import fs from 'node:fs';
@@ -7,7 +7,54 @@ import { DatabaseSync } from 'node:sqlite';
 
 const rootDir = import.meta.dirname;
 const outDir = path.resolve(rootDir, '../internal/web/dist');
-const BACKEND_TARGET = 'http://localhost:2053';
+export const DEFAULT_BACKEND_URL = 'http://localhost:2053';
+
+export function resolveBackendTargets(rawValue) {
+  const trimmed = typeof rawValue === 'string' ? rawValue.trim() : '';
+  const candidate = trimmed || DEFAULT_BACKEND_URL;
+  let parsed;
+  try {
+    parsed = new URL(candidate);
+  } catch (_e) {
+    throw new Error('Invalid VITE_BACKEND_URL: expected a valid http(s) or ws(s) URL');
+  }
+  if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+    throw new Error('Unsupported VITE_BACKEND_URL protocol: expected http, https, ws, or wss');
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const httpProtocol = parsed.protocol === 'https:' || parsed.protocol === 'wss:' ? 'https:' : 'http:';
+  const wsProtocol = httpProtocol === 'https:' ? 'wss:' : 'ws:';
+  return {
+    httpTarget: `${httpProtocol}//${parsed.host}${cleanPath}`,
+    wsTarget: `${wsProtocol}//${parsed.host}${cleanPath}`,
+  };
+}
+
+export function loadBackendTargets({
+  mode = 'development',
+  envDir = rootDir,
+  procEnv = process.env,
+} = {}) {
+  if (procEnv && Object.hasOwn(procEnv, 'VITE_BACKEND_URL')) {
+    const fromProc = typeof procEnv.VITE_BACKEND_URL === 'string' ? procEnv.VITE_BACKEND_URL.trim() : '';
+    if (fromProc !== '') {
+      return resolveBackendTargets(fromProc);
+    }
+  }
+  const hadGlobal = Object.hasOwn(process.env, 'VITE_BACKEND_URL');
+  const savedGlobal = process.env.VITE_BACKEND_URL;
+  try {
+    if (hadGlobal) {
+      delete process.env.VITE_BACKEND_URL;
+    }
+    const loaded = loadEnv(mode, envDir, 'VITE_');
+    return resolveBackendTargets(loaded.VITE_BACKEND_URL);
+  } finally {
+    if (hadGlobal) {
+      process.env.VITE_BACKEND_URL = savedGlobal;
+    }
+  }
+}
 
 function resolveDBPath() {
   const envFolder = Object.hasOwn(process.env, 'XMB_DB_FOLDER')
@@ -153,72 +200,84 @@ function makeBackendProxy(target) {
   };
 }
 
-export default defineConfig({
-  plugins: [tailwindcss(), react(), injectBasePathPlugin(), rocketLoaderOptOutPlugin()],
-  resolve: {
-    alias: {
-      '@': path.resolve(rootDir, 'src'),
-    },
-  },
-  experimental: {
-    renderBuiltUrl(filename, { hostType }) {
-      if (hostType === 'js') {
-        return {
-          runtime: `((window.XMB_BASE_PATH||window.X_UI_BASE_PATH||'/')+${JSON.stringify(filename)})`,
-        };
-      }
-      return undefined;
-    },
-  },
-  build: {
-    outDir,
-    emptyOutDir: true,
-    target: 'es2020',
-    chunkSizeWarningLimit: 1500,
-    rollupOptions: {
-      input: {
-        index: path.resolve(rootDir, 'index.html'),
-        login: path.resolve(rootDir, 'login.html'),
+export function createViteConfig({
+  command = 'serve',
+  mode = 'development',
+  envDir = rootDir,
+  procEnv = process.env,
+} = {}) {
+  const { httpTarget, wsTarget } = command === 'serve'
+    ? loadBackendTargets({ mode, envDir, procEnv })
+    : resolveBackendTargets(DEFAULT_BACKEND_URL);
+  return {
+    plugins: [tailwindcss(), react(), injectBasePathPlugin(), rocketLoaderOptOutPlugin()],
+    resolve: {
+      alias: {
+        '@': path.resolve(rootDir, 'src'),
       },
-      output: {
-        manualChunks(id) {
-          if (!id.includes('node_modules')) return undefined;
-          if (
-            id.includes('/node_modules/react/')
-            || id.includes('/node_modules/react-dom/')
-            || id.includes('/node_modules/scheduler/')
-          ) return 'vendor-react';
-          if (id.includes('/node_modules/@radix-ui/')) return 'vendor-radix';
-          if (id.includes('/node_modules/@xyflow/')) return 'vendor-xyflow';
-          if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-')) return 'vendor-charts';
-          if (
-            id.includes('/node_modules/codemirror/')
-            || id.includes('/node_modules/@codemirror/')
-            || id.includes('/node_modules/@lezer/')
-          ) return 'vendor-codemirror';
-          if (id.includes('/node_modules/lucide-react/')) return 'vendor-icons';
-          if (id.includes('/node_modules/@tanstack/')) return 'vendor-tanstack';
-          if (id.includes('/node_modules/react-router')) return 'vendor-router';
-          if (id.includes('/node_modules/otpauth/')) return 'vendor-otpauth';
-          if (id.includes('dayjs')) return 'vendor-dayjs';
-          return 'vendor';
+    },
+    experimental: {
+      renderBuiltUrl(filename, { hostType }) {
+        if (hostType === 'js') {
+          return {
+            runtime: `((window.XMB_BASE_PATH||window.X_UI_BASE_PATH||'/')+${JSON.stringify(filename)})`,
+          };
+        }
+        return undefined;
+      },
+    },
+    build: {
+      outDir,
+      emptyOutDir: true,
+      target: 'es2020',
+      chunkSizeWarningLimit: 1500,
+      rollupOptions: {
+        input: {
+          index: path.resolve(rootDir, 'index.html'),
+          login: path.resolve(rootDir, 'login.html'),
+        },
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (
+              id.includes('/node_modules/react/')
+              || id.includes('/node_modules/react-dom/')
+              || id.includes('/node_modules/scheduler/')
+            ) return 'vendor-react';
+            if (id.includes('/node_modules/@radix-ui/')) return 'vendor-radix';
+            if (id.includes('/node_modules/@xyflow/')) return 'vendor-xyflow';
+            if (id.includes('/node_modules/recharts/') || id.includes('/node_modules/d3-')) return 'vendor-charts';
+            if (
+              id.includes('/node_modules/codemirror/')
+              || id.includes('/node_modules/@codemirror/')
+              || id.includes('/node_modules/@lezer/')
+            ) return 'vendor-codemirror';
+            if (id.includes('/node_modules/lucide-react/')) return 'vendor-icons';
+            if (id.includes('/node_modules/@tanstack/')) return 'vendor-tanstack';
+            if (id.includes('/node_modules/react-router')) return 'vendor-router';
+            if (id.includes('/node_modules/otpauth/')) return 'vendor-otpauth';
+            if (id.includes('dayjs')) return 'vendor-dayjs';
+            return 'vendor';
+          },
         },
       },
     },
-  },
-  server: {
-    port: 5173,
-    strictPort: true,
-    proxy: {
-      '^/(?:[^/]+/)?(login|logout|getTwoFactorEnable|csrf-token|panel|server)(?:/|$)': makeBackendProxy(BACKEND_TARGET),
-      '^/$': makeBackendProxy(BACKEND_TARGET),
-      '^/[^/]+/$': makeBackendProxy(BACKEND_TARGET),
-      '^/(?:[^/]+/)?ws$': {
-        target: 'ws://localhost:2053',
-        ws: true,
-        changeOrigin: true,
-        rewrite: rewriteToBackend,
+    server: {
+      port: 5173,
+      strictPort: true,
+      proxy: {
+        '^/(?:[^/]+/)?(login|logout|getTwoFactorEnable|csrf-token|panel|server)(?:/|$)': makeBackendProxy(httpTarget),
+        '^/$': makeBackendProxy(httpTarget),
+        '^/[^/]+/$': makeBackendProxy(httpTarget),
+        '^/(?:[^/]+/)?ws$': {
+          target: wsTarget,
+          ws: true,
+          changeOrigin: true,
+          rewrite: rewriteToBackend,
+        },
       },
     },
-  },
-});
+  };
+}
+
+export default defineConfig(({ command, mode }) => createViteConfig({ command, mode }));

@@ -20,5 +20,5 @@ React 19、Vite（版本固定，不用 `^`；升级后要验证 `npm run dev` �
 
 ## 入口和构建
 - 两个入口：`index.html`（面板 SPA，路由挂在 `/panel` 下）和 `login.html`（登录和 2FA）。产物输出到 `internal/web/dist/`。
-- 命令：`npm run dev`（:5173，代理到 Go 面板 :2053，需要先启动 Go）、`npm run lint`、`npm run typecheck`、`npm run test`、`npm run build`、`npm run gen`。
+- 命令：`npm run dev`（:5173，默认代理到 Go 面板 `http://localhost:2053`，可通过进程环境变量或 `frontend/.env.local` 设置 `VITE_BACKEND_URL` 同步覆盖 HTTP 与 WebSocket 代理目标，需要先启动 Go）、`npm run lint`、`npm run typecheck`、`npm run test`、`npm run build`、`npm run gen`（构建前请按根目录 `.nvmrc` 切换到 Node 24，例如 `nvm use`）。
 - `npm run build` 之后要重启 `go run .` 再看效果。
