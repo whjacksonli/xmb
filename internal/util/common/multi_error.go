@@ -18,6 +18,10 @@ func (e multiError) Error() string {
 	return r.String()
 }
 
+func (e multiError) Unwrap() []error {
+	return []error(e)
+}
+
 // Combine combines multiple errors into a single error, filtering out nil errors.
 func Combine(maybeError ...error) error {
 	var errs multiError

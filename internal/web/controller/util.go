@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/whjacksonli/xmb/v2/internal/logger"
+	"github.com/whjacksonli/xmb/v2/internal/util/common"
 	"github.com/whjacksonli/xmb/v2/internal/web/entity"
 	"github.com/whjacksonli/xmb/v2/internal/web/service"
 
@@ -157,7 +158,55 @@ func jsonObj(c *gin.Context, obj any, err error) {
 
 func requestErrorContext(c *gin.Context) string {
 	handler, loc := callerOutsideUtil()
-	return fmt.Sprintf("[%s %s handler=%s %s]", c.Request.Method, c.Request.URL.Path, handler, loc)
+	routePath := c.FullPath()
+	if routePath == "" && c.Request != nil && c.Request.URL != nil {
+		routePath = c.Request.URL.Path
+	}
+	return fmt.Sprintf("[%s %s handler=%s %s]", c.Request.Method, routePath, handler, loc)
+}
+
+func hasFailureCue(msg string) bool {
+	for _, cue := range []string{"失败", "出错", "错误", "异常", "无效", "问题"} {
+		if strings.Contains(msg, cue) {
+			return true
+		}
+	}
+	lower := strings.ToLower(msg)
+	for _, cue := range []string{"fail", "error", "invalid", "wrong"} {
+		if strings.Contains(lower, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatHiddenErrorMsg(msg string, failFallback string) string {
+	trimmed := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(msg), "。"))
+	if trimmed == "" {
+		return failFallback
+	}
+	if hasFailureCue(trimmed) {
+		return msg
+	}
+	if before, after, ok := strings.Cut(trimmed, "已成功"); ok {
+		merged := strings.TrimSpace(before) + strings.TrimSpace(after)
+		if merged != "" {
+			return merged + failFallback
+		}
+	}
+	if strings.Contains(trimmed, "成功") {
+		return strings.ReplaceAll(trimmed, "成功", failFallback)
+	}
+	if rest, ok := strings.CutPrefix(trimmed, "已开始"); ok && strings.TrimSpace(rest) != "" {
+		return strings.TrimSpace(rest) + failFallback
+	}
+	if rest, ok := strings.CutPrefix(trimmed, "已"); ok && strings.TrimSpace(rest) != "" {
+		return strings.TrimSpace(rest) + failFallback
+	}
+	if before, after, ok := strings.Cut(trimmed, "已"); ok && strings.TrimSpace(after) != "" {
+		return strings.TrimSpace(before) + strings.TrimSpace(after) + failFallback
+	}
+	return trimmed + failFallback
 }
 
 func callerOutsideUtil() (string, string) {
@@ -195,17 +244,33 @@ func jsonMsgObj(c *gin.Context, msg string, obj any, err error) {
 		m.Success = false
 		ctx := requestErrorContext(c)
 		fail := I18nWeb(c, "fail")
-		errStr := err.Error()
-		if errStr != "" {
-			m.Msg = msg + " (" + errStr + ")"
-			logger.Warningf("%s %s %s: %v", ctx, msg, fail, err)
+		failFallback := fail
+		if failFallback == "" {
+			failFallback = I18nWeb(c, "somethingWentWrong")
+		}
+		if failFallback == "" {
+			failFallback = "失败"
+		}
+		publicErr := common.PublicMessage(err)
+		if publicErr != "" {
+			if msg != "" {
+				m.Msg = msg + " (" + publicErr + ")"
+			} else {
+				m.Msg = publicErr
+			}
 		} else if msg != "" {
-			m.Msg = msg
-			logger.Warningf("%s %s %s", ctx, msg, fail)
+			m.Msg = formatHiddenErrorMsg(msg, failFallback)
 		} else {
 			m.Msg = I18nWeb(c, "somethingWentWrong")
-			logger.Warningf("%s %s %s", ctx, m.Msg, fail)
+			if m.Msg == "" {
+				m.Msg = failFallback
+			}
 		}
+		logLabel := msg
+		if publicErr == "" || logLabel == "" {
+			logLabel = m.Msg
+		}
+		logger.Warningf("%s %s: %s", ctx, logLabel, common.SafeLogSummary(err))
 	}
 	c.JSON(http.StatusOK, m)
 }

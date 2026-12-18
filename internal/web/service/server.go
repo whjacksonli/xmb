@@ -841,19 +841,19 @@ func (s *ServerService) GetDb() ([]byte, error) {
 	// Update by manually trigger a checkpoint operation
 	err := database.Checkpoint()
 	if err != nil {
-		return nil, err
+		return nil, common.WrapPublic("读取数据库文件失败", err)
 	}
 	// Open the file for reading
 	file, err := os.Open(config.GetDBPath())
 	if err != nil {
-		return nil, err
+		return nil, common.WrapPublic("读取数据库文件失败", err)
 	}
 	defer file.Close()
 
 	// Read the file contents
 	fileContents, err := io.ReadAll(file)
 	if err != nil {
-		return nil, err
+		return nil, common.WrapPublic("读取数据库文件失败", err)
 	}
 
 	return fileContents, nil
