@@ -290,3 +290,8 @@ flowchart LR
 
 ### 待确认
 - 暂无，可以按 P0 第 8 节开工。
+
+### 已确认（2026-12-18 v2.1.1 升级改进补充）
+- ✅ **安装结果文件双写兼容（修订阶段 2/3 中 `install-result.env` 仅写 `XUI_*` 的边界）**：`install.sh` 的 `write_install_result` 在保持 `/etc/xmb/install-result.env` 路径、`0600` 权限、`printf '%q'` 转义、`SERVER_IP_UNKNOWN` 回退及成功/失败均恢复调用方 `umask` 的前提下，同时双写等值的 `XMB_*`（`XMB_USERNAME`、`XMB_PASSWORD`、`XMB_PANEL_PORT`、`XMB_WEB_BASE_PATH`、`XMB_ACCESS_URL`、`XMB_API_TOKEN`、`XMB_DB_TYPE`）与原有 7 个 `XUI_*` 字段，兼顾新脚本 `XMB_*` 消费与外部存量 `XUI_*` 消费兼容。
+- ✅ **前端开发代理后端地址可配置**：`frontend/vite.config.js` 支持通过进程环境变量或 `frontend/.env.local` 配置 `VITE_BACKEND_URL`（默认 `http://localhost:2053`），自动同步作用于 HTTP 与 WebSocket（`http→ws`、`https→wss`）开发代理，保留既有 `webBasePath` 改写、SPA 路由绕过与构建行为。
+- ✅ **统一对外错误脱敏与本地门禁脚本**：扩展 `internal/util/common` 错误链包装与对外消息提取（保留 `Unwrap` 错误链，面板日志记录脱敏摘要，拦截内部 SQL/DSN/堆栈细节外泄至 API 响应，并在 HTTP 恢复中间件统一返回安全响应）；新增 `scripts/check-no-line-comments.sh` 与 `scripts/test-local.sh` 执行本地静态检查与编译验证（本机仅 `go test -c` 编译不运行测试，完整测试交由 CI）。

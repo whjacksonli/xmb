@@ -5,9 +5,22 @@ Thanks for taking the time to contribute to XMB. This guide gets a development p
 ## Prerequisites
 
 - **Go 1.27.4+** (the version pinned in `go.mod`)
-- **Node.js 24 LTS** (the version pinned in `.nvmrc`) and npm 10+ (for the React frontend)
+- **Node.js 24 LTS** (the version pinned in `.nvmrc`, required for `engines.node >= 24.0.0` and built-in `node:sqlite` in `frontend/vite.config.js`) and npm 10+
 - **Git**
-- **A C compiler** — required by the CGo SQLite driver (`github.com/mattn/go-sqlite3`). Release packages target Linux amd64 only; macOS may be used for local development and tests.
+- **A C compiler** — required by the CGo SQLite driver (`github.com/mattn/go-sqlite3`). Release packages target Linux amd64 only; macOS may be used for local development and static/compile verification.
+
+Switch to the repository's Node 24 toolchain from `.nvmrc` before installing or building frontend assets:
+
+```bash
+# Using nvm
+nvm install && nvm use
+
+# Or using fnm / mise
+fnm use --install-if-missing
+# mise install
+
+node -v   # verify v24.x.x
+```
 
 Only Linux amd64 is distributed. Docker, Windows, 386, ARM and s390x release targets are not supported by this fork.
 
@@ -123,7 +136,8 @@ The XMB UI is Simplified Chinese only. Frontend copy is written directly in Chin
 
 | Goal | Command |
 |------|---------|
-| Iterate on UI changes with HMR | `cd frontend && npm run dev` (Vite on `:5173`, proxies `/panel/*` and the WebSocket to the Go panel on `:2053`). Start the Go panel first. |
+| Iterate on UI changes with HMR | `cd frontend && npm run dev` (Vite on `:5173`, proxies `/panel/*` and the WebSocket to the Go panel on `http://localhost:2053` by default). Start the Go panel first. |
+| Point dev proxy at another panel port/host | `cd frontend && VITE_BACKEND_URL=http://127.0.0.1:8080 npm run dev` — or write `VITE_BACKEND_URL=http://127.0.0.1:8080` in `frontend/.env.local` (gitignored). Both HTTP and WebSocket (`ws://` / `wss://`) rules switch automatically; `vite build` ignores `VITE_BACKEND_URL`. |
 | Verify what end users actually see | `cd frontend && npm run build`, then `go run .`. The Go binary serves the built bundle — embedded in release mode, off disk in debug mode. |
 
 The Vite dev proxy serves the admin SPA for any `/panel/*` URL — `bypassMigratedRoute` in `vite.config.js` rewrites those requests to `index.html` and lets React Router take over — while forwarding `/panel/api/*`, `/panel/csrf-token`, and the WebSocket to the Go panel. Because routing is now client-side, new panel routes need no proxy or allowlist changes.
@@ -145,9 +159,9 @@ Only a genuinely **standalone bundle** (like `login`, reachable without the pane
 - **TypeScript strict mode** — all new code in `.ts` / `.tsx`. Run `npm run typecheck` (`tsc --noEmit`) before pushing. The path alias `@/*` resolves to `src/*`.
 - **Tailwind CSS v4 + Radix UI (shadcn/ui)** — reusable primitives live in `frontend/src/components/ui/` and XMB domain components live in `frontend/src/components/xmb/`.
 - **Function components + hooks** everywhere. No class components.
-- **No `//` line comments** in committed JS/TS/Go. HTML `<!-- ... -->` is fine for template structure. Names should carry the meaning; rename rather than annotate.
+- **No `//` line comments** in committed JS/TS/Go. HTML `<!-- ... -->` is fine for template structure, and compiler directives (`//go:build`, `//go:embed`, `//go:generate`, etc.) are preserved. Run `bash scripts/check-no-line-comments.sh` (included in `make check-comments`, `make lint`, and `scripts/test-local.sh`) to check added lines without false-flagging URLs.
 - **Schemas over `any`.** New config shapes go in `src/schemas/`; `@typescript-eslint/no-explicit-any` is an error and production schemas use no `.loose()`.
-- **Keep generated contracts current.** Changes to Go request or response entities must be followed by `npm run gen` and a review of `src/generated/`.
+- **Keep generated contracts current.** Changes to Go request or response entities must be followed by `npm run gen` (`tools/openapigen`) and a review of `src/generated/`. Schema/type generation stays offline in `frontend/src/generated/`; the removed `/panel/api/openapi.json` HTTP endpoint is intentionally not exposed.
 - **Do not break link generation.** Share-link logic lives in `src/lib/xray/` (`inbound-link.ts`, `outbound-link-parser.ts`, …) and is round-tripped by the golden fixture suite — run `npm run test` after any change to URL generation, defaults, or TLS/Reality handling, and regenerate snapshots (`npx vitest run -u`) only for intentional changes.
 - **Vite is pinned to an exact version** (no `^`) in `frontend/package.json` — read the live version there rather than trusting a number quoted here — so local, CI, and release builds resolve identically. Bump it deliberately and verify both `npm run dev` and `npm run build` afterward.
 
@@ -199,14 +213,22 @@ Tests live next to the code (`foo.go` ↔ `foo_test.go`); frontend specs and gol
 - **Assert the contract, not internals.** Pin the exact value / typed error / emitted string — not `err != nil` or `len > 0`. A test that still passes when the behavior is broken is worse than no test.
 - **Real dependencies over mocks.** Get a throwaway DB with `database.InitDB(filepath.Join(t.TempDir(), "x-ui.db"))` + `t.Cleanup(func() { _ = database.CloseDB() })`, and use `httptest` servers for HTTP.
 
-### Running
+### Local gate vs. CI
+
+Per `AGENTS.md`, local macOS verification compiles Go packages and test binaries (`go test -c`) without executing Go tests locally; full Go test execution (`go-test`, `race`, `postgres-durable-first`, `fuzz-smoke`, `govulncheck`, `golangci`) runs in GitHub Actions CI:
+
+```bash
+bash scripts/test-local.sh
+```
 
 | Goal | Command |
 |------|---------|
-| Standard run | `go test ./...` |
-| Hygiene — data races + order-dependence | `go test -race -shuffle=on -count=1 ./...` (`-race` needs the C compiler from Prerequisites) |
-| Coverage gaps | `go test -coverprofile=cov.out ./<pkg>/... && go tool cover -func=cov.out` |
-| Fuzz a parser briefly | `go test -run '^$' -fuzz 'FuzzName$' -fuzztime=30s ./<pkg>/...` |
+| Fast local static check + Go test compile + frontend gate | `bash scripts/test-local.sh` |
+| Check added `//` line comments only | `bash scripts/check-no-line-comments.sh` |
+| CI standard Go run | `go test ./...` |
+| CI hygiene — data races + order-dependence | `go test -race -shuffle=on -count=1 ./...` (`-race` needs the C compiler from Prerequisites) |
+| CI coverage gaps | `go test -coverprofile=cov.out ./<pkg>/... && go tool cover -func=cov.out` |
+| CI fuzz a parser briefly | `go test -run '^$' -fuzz 'FuzzName$' -fuzztime=30s ./<pkg>/...` |
 
 Frontend: `cd frontend && npm run test` (vitest), or `npm run test -- --coverage`.
 

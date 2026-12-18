@@ -60,11 +60,23 @@ docker run --rm \
 
         # shellcheck disable=SC1090
         . "$RESULT"
-        [ -n "${XUI_USERNAME:-}" ] && [ "$XUI_USERNAME" != "admin" ] \
-            || { echo "FAIL: username missing or still admin"; exit 1; }
-        [ -n "${XUI_PASSWORD:-}" ] && [ "$XUI_PASSWORD" != "admin" ] \
-            || { echo "FAIL: password missing or still admin"; exit 1; }
-        [ -n "${XUI_PANEL_PORT:-}" ] || { echo "FAIL: port missing"; exit 1; }
+        [ -n "${XMB_USERNAME:-}" ] && [ "$XMB_USERNAME" != "admin" ] \
+            || { echo "FAIL: XMB_USERNAME missing or still admin"; exit 1; }
+        [ -n "${XMB_PASSWORD:-}" ] && [ "$XMB_PASSWORD" != "admin" ] \
+            || { echo "FAIL: XMB_PASSWORD missing or still admin"; exit 1; }
+        [ -n "${XMB_PANEL_PORT:-}" ] || { echo "FAIL: XMB_PANEL_PORT missing"; exit 1; }
+        [ -n "${XMB_WEB_BASE_PATH:-}" ] || { echo "FAIL: XMB_WEB_BASE_PATH missing"; exit 1; }
+        [ -n "${XMB_ACCESS_URL:-}" ] || { echo "FAIL: XMB_ACCESS_URL missing"; exit 1; }
+        [ -n "${XMB_API_TOKEN:-}" ] || { echo "FAIL: XMB_API_TOKEN missing"; exit 1; }
+        [ -n "${XMB_DB_TYPE:-}" ] || { echo "FAIL: XMB_DB_TYPE missing"; exit 1; }
+
+        [ "${XUI_USERNAME:-}" = "$XMB_USERNAME" ] || { echo "FAIL: XUI_USERNAME mismatch"; exit 1; }
+        [ "${XUI_PASSWORD:-}" = "$XMB_PASSWORD" ] || { echo "FAIL: XUI_PASSWORD mismatch"; exit 1; }
+        [ "${XUI_PANEL_PORT:-}" = "$XMB_PANEL_PORT" ] || { echo "FAIL: XUI_PANEL_PORT mismatch"; exit 1; }
+        [ "${XUI_WEB_BASE_PATH:-}" = "$XMB_WEB_BASE_PATH" ] || { echo "FAIL: XUI_WEB_BASE_PATH mismatch"; exit 1; }
+        [ "${XUI_ACCESS_URL:-}" = "$XMB_ACCESS_URL" ] || { echo "FAIL: XUI_ACCESS_URL mismatch"; exit 1; }
+        [ "${XUI_API_TOKEN:-}" = "$XMB_API_TOKEN" ] || { echo "FAIL: XUI_API_TOKEN mismatch"; exit 1; }
+        [ "${XUI_DB_TYPE:-}" = "$XMB_DB_TYPE" ] || { echo "FAIL: XUI_DB_TYPE mismatch"; exit 1; }
 
         # No default admin in the DB.
         /usr/local/xmb/xmb setting -show | grep -q "hasDefaultCredential: false" \
@@ -76,7 +88,7 @@ docker run --rm \
         xpid=$!
         for _ in $(seq 1 15); do
             code=$(curl -s -o /dev/null -w "%{http_code}" \
-                "http://127.0.0.1:${XUI_PANEL_PORT}/${XUI_WEB_BASE_PATH}/" 2>/dev/null || true)
+                "http://127.0.0.1:${XMB_PANEL_PORT}/${XMB_WEB_BASE_PATH}/" 2>/dev/null || true)
             case "$code" in 200|301|302|307|308) break ;; esac
             sleep 1
         done
@@ -87,7 +99,7 @@ docker run --rm \
             *) echo "FAIL: panel did not serve (status ${code:-none})"; tail -n 30 /tmp/xmb.log; exit 1 ;;
         esac
 
-        echo "SMOKE_PASS: user=$XUI_USERNAME port=$XUI_PANEL_PORT path=$XUI_WEB_BASE_PATH"
+        echo "SMOKE_PASS: port=$XMB_PANEL_PORT"
     '
 
 echo "== non-interactive smoke test PASSED =="

@@ -34,8 +34,16 @@ lint-go: dist-stub ## golangci-lint on Go sources
 lint-fe: ## ESLint on frontend sources
 	cd $(FRONTEND) && npm run lint
 
+.PHONY: check-comments
+check-comments: ## Reject newly added // line comments in Go/TS/TSX/JS
+	bash scripts/check-no-line-comments.sh
+
+.PHONY: test-local
+test-local: ## Fast local static checks, Go test compile-only, and frontend gate
+	bash scripts/test-local.sh
+
 .PHONY: lint
-lint: lint-go lint-fe ## All linters
+lint: check-comments lint-go lint-fe ## All linters
 
 .PHONY: typecheck
 typecheck: ## tsc --noEmit

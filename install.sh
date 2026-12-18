@@ -147,36 +147,45 @@ prompt_or_default() {
 
 # write_install_result <user> <pass> <port> <webpath> <scheme> <host> <token> <dbtype>
 # Persists a parseable, root-only credentials file consumed by cloud-init/MOTD.
-# Values are written with printf '%q' so a pinned password/username containing
-# spaces, quotes, $(...) or backticks is shell-escaped and the file stays safely
-# source-able (consumers do '. install-result.env'). For the alphanumeric random
-# values gen_random_string emits, %q is a no-op. This is a DIFFERENT file from the
-# Postgres env file (/etc/default/xmb).
+# Dual-writes XMB_* and legacy XUI_* equal-value pairs with printf '%q' so a pinned
+# password/username containing spaces, quotes, $(...) or backticks is shell-escaped
+# and the file stays safely source-able (consumers do '. install-result.env').
+# This is a DIFFERENT file from the service env file (/etc/default/xmb).
 write_install_result() {
     local u="$1" p="$2" port="$3" wbp="$4" scheme="$5" host="$6" token="$7" dbtype="$8"
     local result_file="/etc/xmb/install-result.env"
     local url_host="${host:-SERVER_IP_UNKNOWN}"
-    install -d -m 700 /etc/xmb 2> /dev/null
+    local access_url="${scheme}://${url_host}:${port}/${wbp}"
+    install -d -m 700 "/etc/xmb" 2> /dev/null
     local prev_umask
     prev_umask=$(umask)
     umask 077
-    if ! {
+    if {
+        printf 'XMB_USERNAME=%q\n' "$u"
+        printf 'XMB_PASSWORD=%q\n' "$p"
+        printf 'XMB_PANEL_PORT=%q\n' "$port"
+        printf 'XMB_WEB_BASE_PATH=%q\n' "$wbp"
+        printf 'XMB_ACCESS_URL=%q\n' "$access_url"
+        printf 'XMB_API_TOKEN=%q\n' "$token"
+        printf 'XMB_DB_TYPE=%q\n' "$dbtype"
         printf 'XUI_USERNAME=%q\n' "$u"
         printf 'XUI_PASSWORD=%q\n' "$p"
         printf 'XUI_PANEL_PORT=%q\n' "$port"
         printf 'XUI_WEB_BASE_PATH=%q\n' "$wbp"
-        printf 'XUI_ACCESS_URL=%q\n' "${scheme}://${url_host}:${port}/${wbp}"
+        printf 'XUI_ACCESS_URL=%q\n' "$access_url"
         printf 'XUI_API_TOKEN=%q\n' "$token"
         printf 'XUI_DB_TYPE=%q\n' "$dbtype"
     } > "$result_file"; then
         umask "$prev_umask"
+        chmod 600 "$result_file" 2> /dev/null
+        chown root:root "$result_file" 2> /dev/null || true
+        echo -e "${green}Install result written to ${result_file} (mode 600).${plain}"
+        return 0
+    else
+        umask "$prev_umask"
         echo -e "${yellow}Warning: failed to write ${result_file}.${plain}" >&2
         return 1
     fi
-    umask "$prev_umask"
-    chmod 600 "$result_file" 2> /dev/null
-    chown root:root "$result_file" 2> /dev/null || true
-    echo -e "${green}Install result written to ${result_file} (mode 600).${plain}"
 }
 
 # RHEL-family initdb writes pg_hba.conf host rules with ident auth, which
@@ -303,11 +312,15 @@ setup_ssl_certificate() {
     local server_ip="$2"
     local existing_port="$3"
     local existing_webBasePath="$4"
+    local acme_home="${HOME:-}"
+    [[ -n "$acme_home" ]] || acme_home=~
+    [[ -n "$acme_home" && "$acme_home" != "~" ]] || acme_home="/root"
+    local acme_bin="${acme_home}/.acme.sh/acme.sh"
 
     echo -e "${green}Setting up SSL certificate...${plain}"
 
     # Check if acme.sh is installed
-    if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
+    if ! command -v "$acme_bin" &> /dev/null; then
         install_acme
         if [ $? -ne 0 ]; then
             echo -e "${yellow}Failed to install acme.sh, skipping SSL setup${plain}"
@@ -323,21 +336,25 @@ setup_ssl_certificate() {
     echo -e "${green}Issuing SSL certificate for ${domain}...${plain}"
     echo -e "${yellow}Note: Port 80 must be open and accessible from the internet${plain}"
 
-    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force > /dev/null 2>&1
-    ~/.acme.sh/acme.sh --issue -d ${domain} $(acme_listen_flag) --standalone --httpport 80 --force
+    "$acme_bin" --set-default-ca --server letsencrypt --force > /dev/null 2>&1
+    local listen_flag
+    listen_flag="$(acme_listen_flag)"
+    local -a acme_listen_args=()
+    [[ -n "${listen_flag}" ]] && acme_listen_args=("${listen_flag}")
+    "$acme_bin" --issue -d "${domain}" "${acme_listen_args[@]}" --standalone --httpport 80 --force
 
     if [ $? -ne 0 ]; then
         echo -e "${yellow}Failed to issue certificate for ${domain}${plain}"
         echo -e "${yellow}Please ensure port 80 is open and try again later with: xmb${plain}"
-        rm -rf ~/.acme.sh/${domain} ~/.acme.sh/${domain}_ecc 2> /dev/null
+        rm -rf "${acme_home}/.acme.sh/${domain}" "${acme_home}/.acme.sh/${domain}_ecc" 2> /dev/null
         rm -rf "$certPath" 2> /dev/null
         return 1
     fi
 
     # Install certificate
-    ~/.acme.sh/acme.sh --installcert --force -d ${domain} \
-        --key-file /root/cert/${domain}/privkey.pem \
-        --fullchain-file /root/cert/${domain}/fullchain.pem \
+    "$acme_bin" --installcert --force -d "${domain}" \
+        --key-file "${certPath}/privkey.pem" \
+        --fullchain-file "${certPath}/fullchain.pem" \
         --reloadcmd "systemctl restart xmb" > /dev/null 2>&1
 
     if [ $? -ne 0 ]; then
@@ -346,17 +363,17 @@ setup_ssl_certificate() {
     fi
 
     # Enable auto-renew
-    ~/.acme.sh/acme.sh --upgrade --auto-upgrade > /dev/null 2>&1
+    "$acme_bin" --upgrade --auto-upgrade > /dev/null 2>&1
     # Secure permissions: private key readable only by owner
-    chmod 600 $certPath/privkey.pem 2> /dev/null
-    chmod 644 $certPath/fullchain.pem 2> /dev/null
+    chmod 600 "${certPath}/privkey.pem" 2> /dev/null
+    chmod 644 "${certPath}/fullchain.pem" 2> /dev/null
 
     # Set certificate for panel
-    local webCertFile="/root/cert/${domain}/fullchain.pem"
-    local webKeyFile="/root/cert/${domain}/privkey.pem"
+    local webCertFile="${certPath}/fullchain.pem"
+    local webKeyFile="${certPath}/privkey.pem"
 
     if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
-        ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile" > /dev/null 2>&1
+        "${xmb_folder}/xmb" cert -webCert "$webCertFile" -webCertKey "$webKeyFile" > /dev/null 2>&1
         echo -e "${green}SSL certificate installed and configured successfully!${plain}"
         return 0
     else
@@ -370,13 +387,17 @@ setup_ssl_certificate() {
 setup_ip_certificate() {
     local ipv4="$1"
     local ipv6="$2" # optional
+    local acme_home="${HOME:-}"
+    [[ -n "$acme_home" ]] || acme_home=~
+    [[ -n "$acme_home" && "$acme_home" != "~" ]] || acme_home="/root"
+    local acme_bin="${acme_home}/.acme.sh/acme.sh"
 
     echo -e "${green}Setting up Let's Encrypt IP certificate (shortlived profile)...${plain}"
     echo -e "${yellow}Note: IP certificates are valid for ~6 days and will auto-renew.${plain}"
     echo -e "${yellow}Default listener is port 80. If you choose another port, ensure external port 80 forwards to it.${plain}"
 
     # Check for acme.sh
-    if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
+    if ! command -v "$acme_bin" &> /dev/null; then
         install_acme
         if [ $? -ne 0 ]; then
             echo -e "${red}Failed to install acme.sh${plain}"
@@ -400,9 +421,9 @@ setup_ip_certificate() {
     mkdir -p "$certDir"
 
     # Build domain arguments
-    local domain_args="-d ${ipv4}"
+    local -a domain_args=(-d "${ipv4}")
     if [[ -n "$ipv6" ]] && is_ipv6 "$ipv6"; then
-        domain_args="${domain_args} -d ${ipv6}"
+        domain_args+=(-d "${ipv6}")
         echo -e "${green}Including IPv6 address: ${ipv6}${plain}"
     fi
 
@@ -452,27 +473,27 @@ setup_ip_certificate() {
 
     # Issue certificate with shortlived profile
     echo -e "${green}Issuing IP certificate for ${ipv4}...${plain}"
-    ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force > /dev/null 2>&1
+    "$acme_bin" --set-default-ca --server letsencrypt --force > /dev/null 2>&1
     local acme_email
     acme_email="$(resolve_xmb_env ACME_EMAIL)"
-    [[ -n "${acme_email}" ]] && ~/.acme.sh/acme.sh --register-account -m "${acme_email}" > /dev/null 2>&1
+    [[ -n "${acme_email}" ]] && "$acme_bin" --register-account -m "${acme_email}" > /dev/null 2>&1
 
-    ~/.acme.sh/acme.sh --issue \
-        ${domain_args} \
+    "$acme_bin" --issue \
+        "${domain_args[@]}" \
         --standalone \
         --server letsencrypt \
         --certificate-profile shortlived \
         --days 6 \
-        --httpport ${WebPort} \
+        --httpport "${WebPort}" \
         --force
 
     if [ $? -ne 0 ]; then
         echo -e "${red}Failed to issue IP certificate${plain}"
         echo -e "${yellow}Please ensure port ${WebPort} is reachable (or forwarded from external port 80)${plain}"
         # Cleanup acme.sh data for both IPv4 and IPv6 if specified
-        rm -rf ~/.acme.sh/${ipv4} ~/.acme.sh/${ipv4}_ecc 2> /dev/null
-        [[ -n "$ipv6" ]] && rm -rf ~/.acme.sh/${ipv6} ~/.acme.sh/${ipv6}_ecc 2> /dev/null
-        rm -rf ${certDir} 2> /dev/null
+        rm -rf "${acme_home}/.acme.sh/${ipv4}" "${acme_home}/.acme.sh/${ipv4}_ecc" 2> /dev/null
+        [[ -n "$ipv6" ]] && rm -rf "${acme_home}/.acme.sh/${ipv6}" "${acme_home}/.acme.sh/${ipv6}_ecc" 2> /dev/null
+        rm -rf "${certDir}" 2> /dev/null
         return 1
     fi
 
@@ -481,7 +502,7 @@ setup_ip_certificate() {
     # Install certificate
     # Note: acme.sh may report "Reload error" and exit non-zero if reloadcmd fails,
     # but the cert files are still installed. We check for files instead of exit code.
-    ~/.acme.sh/acme.sh --installcert --force -d ${ipv4} \
+    "$acme_bin" --installcert --force -d "${ipv4}" \
         --key-file "${certDir}/privkey.pem" \
         --fullchain-file "${certDir}/fullchain.pem" \
         --reloadcmd "${reloadCmd}" 2>&1 || true
@@ -490,24 +511,24 @@ setup_ip_certificate() {
     if [[ ! -f "${certDir}/fullchain.pem" || ! -f "${certDir}/privkey.pem" ]]; then
         echo -e "${red}Certificate files not found after installation${plain}"
         # Cleanup acme.sh data for both IPv4 and IPv6 if specified
-        rm -rf ~/.acme.sh/${ipv4} ~/.acme.sh/${ipv4}_ecc 2> /dev/null
-        [[ -n "$ipv6" ]] && rm -rf ~/.acme.sh/${ipv6} ~/.acme.sh/${ipv6}_ecc 2> /dev/null
-        rm -rf ${certDir} 2> /dev/null
+        rm -rf "${acme_home}/.acme.sh/${ipv4}" "${acme_home}/.acme.sh/${ipv4}_ecc" 2> /dev/null
+        [[ -n "$ipv6" ]] && rm -rf "${acme_home}/.acme.sh/${ipv6}" "${acme_home}/.acme.sh/${ipv6}_ecc" 2> /dev/null
+        rm -rf "${certDir}" 2> /dev/null
         return 1
     fi
 
     echo -e "${green}Certificate files installed successfully${plain}"
 
     # Enable auto-upgrade for acme.sh (ensures cron job runs)
-    ~/.acme.sh/acme.sh --upgrade --auto-upgrade > /dev/null 2>&1
+    "$acme_bin" --upgrade --auto-upgrade > /dev/null 2>&1
 
     # Secure permissions: private key readable only by owner
-    chmod 600 ${certDir}/privkey.pem 2> /dev/null
-    chmod 644 ${certDir}/fullchain.pem 2> /dev/null
+    chmod 600 "${certDir}/privkey.pem" 2> /dev/null
+    chmod 644 "${certDir}/fullchain.pem" 2> /dev/null
 
     # Configure panel to use the certificate
     echo -e "${green}Setting certificate paths for the panel...${plain}"
-    ${xmb_folder}/xmb cert -webCert "${certDir}/fullchain.pem" -webCertKey "${certDir}/privkey.pem"
+    "${xmb_folder}/xmb" cert -webCert "${certDir}/fullchain.pem" -webCertKey "${certDir}/privkey.pem"
 
     if [ $? -ne 0 ]; then
         echo -e "${yellow}Warning: Could not set certificate paths automatically${plain}"
@@ -526,13 +547,19 @@ setup_ip_certificate() {
 
 # Comprehensive manual SSL certificate issuance via acme.sh
 ssl_cert_issue() {
-    local existing_webBasePath=$(${xmb_folder}/xmb setting -show true | grep 'webBasePath:' | awk -F': ' '{print $2}' | tr -d '[:space:]' | sed 's#^/##')
-    local existing_port=$(${xmb_folder}/xmb setting -show true | grep 'port:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+    local existing_webBasePath
+    existing_webBasePath=$("${xmb_folder}/xmb" setting -show true | grep 'webBasePath:' | awk -F': ' '{print $2}' | tr -d '[:space:]' | sed 's#^/##')
+    local existing_port
+    existing_port=$("${xmb_folder}/xmb" setting -show true | grep 'port:' | awk -F': ' '{print $2}' | tr -d '[:space:]')
+    local acme_home="${HOME:-}"
+    [[ -n "$acme_home" ]] || acme_home=~
+    [[ -n "$acme_home" && "$acme_home" != "~" ]] || acme_home="/root"
+    local acme_bin="${acme_home}/.acme.sh/acme.sh"
 
     # check for acme.sh first
-    if ! command -v ~/.acme.sh/acme.sh &> /dev/null; then
+    if ! command -v "$acme_bin" &> /dev/null; then
         echo "acme.sh could not be found. Installing now..."
-        cd ~ || return 1
+        cd "$acme_home" || return 1
         curl -s https://get.acme.sh | sh
         if [ $? -ne 0 ]; then
             echo -e "${red}Failed to install acme.sh${plain}"
@@ -579,21 +606,22 @@ ssl_cert_issue() {
     # with no usable cert files, which must not be reused (it produces a 0-byte
     # fullchain.pem). Broken partial state is cleaned up so issuance can proceed.
     local cert_exists=0
-    if ~/.acme.sh/acme.sh --list 2> /dev/null | awk '{print $1}' | grep -Fxq "${domain}"; then
+    if "$acme_bin" --list 2> /dev/null | awk '{print $1}' | grep -Fxq "${domain}"; then
         local acmeCertDir=""
-        if [[ -s ~/.acme.sh/${domain}_ecc/fullchain.cer && -s ~/.acme.sh/${domain}_ecc/${domain}.key ]]; then
-            acmeCertDir=~/.acme.sh/${domain}_ecc
-        elif [[ -s ~/.acme.sh/${domain}/fullchain.cer && -s ~/.acme.sh/${domain}/${domain}.key ]]; then
-            acmeCertDir=~/.acme.sh/${domain}
+        if [[ -s "${acme_home}/.acme.sh/${domain}_ecc/fullchain.cer" && -s "${acme_home}/.acme.sh/${domain}_ecc/${domain}.key" ]]; then
+            acmeCertDir="${acme_home}/.acme.sh/${domain}_ecc"
+        elif [[ -s "${acme_home}/.acme.sh/${domain}/fullchain.cer" && -s "${acme_home}/.acme.sh/${domain}/${domain}.key" ]]; then
+            acmeCertDir="${acme_home}/.acme.sh/${domain}"
         fi
         if [[ -n "${acmeCertDir}" ]]; then
             cert_exists=1
-            local certInfo=$(~/.acme.sh/acme.sh --list 2> /dev/null | grep -F "${domain}")
+            local certInfo
+            certInfo=$("$acme_bin" --list 2> /dev/null | grep -F "${domain}")
             echo -e "${yellow}Existing certificate found for ${domain}, will reuse it.${plain}"
             [[ -n "${certInfo}" ]] && echo "$certInfo"
         else
             echo -e "${yellow}Found incomplete acme.sh state for ${domain} (no valid certificate files); cleaning it up and re-issuing.${plain}"
-            rm -rf ~/.acme.sh/${domain} ~/.acme.sh/${domain}_ecc
+            rm -rf "${acme_home}/.acme.sh/${domain}" "${acme_home}/.acme.sh/${domain}_ecc"
         fi
     fi
     if [[ ${cert_exists} -eq 0 ]]; then
@@ -601,7 +629,7 @@ ssl_cert_issue() {
     fi
 
     # create a directory for the certificate
-    certPath="/root/cert/${domain}"
+    local certPath="/root/cert/${domain}"
     if [ ! -d "$certPath" ]; then
         mkdir -p "$certPath"
     else
@@ -612,9 +640,9 @@ ssl_cert_issue() {
     # get the port number for the standalone server
     local WebPort=80
     prompt_or_default WebPort "Please choose which port to use (default is 80): " "80" XMB_ACME_HTTP_PORT
-    if [[ -z ${WebPort} ]]; then
+    if [[ -z "${WebPort}" ]]; then
         WebPort=80
-    elif [[ ! ${WebPort} =~ ^[1-9][0-9]*$ || ${WebPort} -gt 65535 ]]; then
+    elif [[ ! "${WebPort}" =~ ^[1-9][0-9]*$ || "${WebPort}" -gt 65535 ]]; then
         echo -e "${yellow}Your input ${WebPort} is invalid, will use default port 80.${plain}"
         WebPort=80
     fi
@@ -626,14 +654,18 @@ ssl_cert_issue() {
 
     if [[ ${cert_exists} -eq 0 ]]; then
         # issue the certificate
-        ~/.acme.sh/acme.sh --set-default-ca --server letsencrypt --force
+        "$acme_bin" --set-default-ca --server letsencrypt --force
         local acme_email
         acme_email="$(resolve_xmb_env ACME_EMAIL)"
-        [[ -n "${acme_email}" ]] && ~/.acme.sh/acme.sh --register-account -m "${acme_email}" > /dev/null 2>&1
-        ~/.acme.sh/acme.sh --issue -d ${domain} $(acme_listen_flag) --standalone --httpport ${WebPort} --force
+        [[ -n "${acme_email}" ]] && "$acme_bin" --register-account -m "${acme_email}" > /dev/null 2>&1
+        local listen_flag
+        listen_flag="$(acme_listen_flag)"
+        local -a acme_listen_args=()
+        [[ -n "${listen_flag}" ]] && acme_listen_args=("${listen_flag}")
+        "$acme_bin" --issue -d "${domain}" "${acme_listen_args[@]}" --standalone --httpport "${WebPort}" --force
         if [ $? -ne 0 ]; then
             echo -e "${red}Issuing certificate failed, please check logs.${plain}"
-            rm -rf ~/.acme.sh/${domain} ~/.acme.sh/${domain}_ecc
+            rm -rf "${acme_home}/.acme.sh/${domain}" "${acme_home}/.acme.sh/${domain}_ecc"
             systemctl start xmb 2> /dev/null || rc-service xmb start 2> /dev/null
             return 1
         else
@@ -675,9 +707,9 @@ ssl_cert_issue() {
 
     # install the certificate
     local installOutput=""
-    installOutput=$(~/.acme.sh/acme.sh --installcert --force -d ${domain} \
-        --key-file /root/cert/${domain}/privkey.pem \
-        --fullchain-file /root/cert/${domain}/fullchain.pem --reloadcmd "${reloadCmd}" 2>&1)
+    installOutput=$("$acme_bin" --installcert --force -d "${domain}" \
+        --key-file "${certPath}/privkey.pem" \
+        --fullchain-file "${certPath}/fullchain.pem" --reloadcmd "${reloadCmd}" 2>&1)
     local installRc=$?
     echo "${installOutput}"
 
@@ -686,31 +718,31 @@ ssl_cert_issue() {
         installWroteFiles=1
     fi
 
-    if [[ -f "/root/cert/${domain}/privkey.pem" && -f "/root/cert/${domain}/fullchain.pem" && (${installRc} -eq 0 || ${installWroteFiles} -eq 1) ]]; then
+    if [[ -f "${certPath}/privkey.pem" && -f "${certPath}/fullchain.pem" && (${installRc} -eq 0 || ${installWroteFiles} -eq 1) ]]; then
         echo -e "${green}Installing certificate succeeded, enabling auto renew...${plain}"
     else
         echo -e "${red}Installing certificate failed, exiting.${plain}"
         if [[ ${cert_exists} -eq 0 ]]; then
-            rm -rf ~/.acme.sh/${domain} ~/.acme.sh/${domain}_ecc
+            rm -rf "${acme_home}/.acme.sh/${domain}" "${acme_home}/.acme.sh/${domain}_ecc"
         fi
         systemctl start xmb 2> /dev/null || rc-service xmb start 2> /dev/null
         return 1
     fi
 
     # enable auto-renew
-    ~/.acme.sh/acme.sh --upgrade --auto-upgrade
+    "$acme_bin" --upgrade --auto-upgrade
     if [ $? -ne 0 ]; then
         echo -e "${yellow}Auto renew setup had issues, certificate details:${plain}"
-        ls -lah /root/cert/${domain}/
+        ls -lah "${certPath}/"
         # Secure permissions: private key readable only by owner
-        chmod 600 $certPath/privkey.pem 2> /dev/null
-        chmod 644 $certPath/fullchain.pem 2> /dev/null
+        chmod 600 "${certPath}/privkey.pem" 2> /dev/null
+        chmod 644 "${certPath}/fullchain.pem" 2> /dev/null
     else
         echo -e "${green}Auto renew succeeded, certificate details:${plain}"
-        ls -lah /root/cert/${domain}/
+        ls -lah "${certPath}/"
         # Secure permissions: private key readable only by owner
-        chmod 600 $certPath/privkey.pem 2> /dev/null
-        chmod 644 $certPath/fullchain.pem 2> /dev/null
+        chmod 600 "${certPath}/privkey.pem" 2> /dev/null
+        chmod 644 "${certPath}/fullchain.pem" 2> /dev/null
     fi
 
     # start panel
@@ -723,11 +755,11 @@ ssl_cert_issue() {
         read -rp "Would you like to set this certificate for the panel? (y/n): " setPanel
     fi
     if [[ "$setPanel" == "y" || "$setPanel" == "Y" ]]; then
-        local webCertFile="/root/cert/${domain}/fullchain.pem"
-        local webKeyFile="/root/cert/${domain}/privkey.pem"
+        local webCertFile="${certPath}/fullchain.pem"
+        local webKeyFile="${certPath}/privkey.pem"
 
         if [[ -f "$webCertFile" && -f "$webKeyFile" ]]; then
-            ${xmb_folder}/xmb cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
+            "${xmb_folder}/xmb" cert -webCert "$webCertFile" -webCertKey "$webKeyFile"
             echo -e "${green}Certificate paths set for the panel${plain}"
             echo -e "${green}Certificate File: $webCertFile${plain}"
             echo -e "${green}Private Key File: $webKeyFile${plain}"

@@ -54,7 +54,7 @@ bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.s
 XMB_NONINTERACTIVE=1 bash <(curl -Ls https://raw.githubusercontent.com/whjacksonli/xmb/main/install.sh)
 ```
 
-安装完成后可执行 `xmb` 打开终端管理菜单；全新安装的随机管理员凭据保存在 `/etc/xmb/install-result.env`。旧版 `/etc/x-ui` 与 `x-ui.service` 会在安装或升级时自动迁移至 `/etc/xmb/xmb.db` 并清理旧服务。
+安装完成后可执行 `xmb` 打开终端管理菜单；全新安装的随机管理员凭据保存在 `/etc/xmb/install-result.env`（权限 `0600`，同时双写 `XMB_*` 与兼容旧脚本的 `XUI_*` 字段）。旧版 `/etc/x-ui` 与 `x-ui.service` 会在安装或升级时自动迁移至 `/etc/xmb/xmb.db` 并清理旧服务。
 
 ### 2. 接入 `xmb-agent` 被控节点
 
@@ -90,11 +90,10 @@ XMB_DB_DSN=postgres://xui:password@127.0.0.1:5432/xui?sslmode=disable
 - [历史升级记录归档](design/archive/UPGRADE_PROGRESS.md)
 - [AI 协作与开发规范](AGENTS.md)
 
-本地构建与静态检查（完整测试套件由 GitHub Actions CI 执行）：
+本地构建与静态检查（先按 `.nvmrc` 激活 Node 24，如 `nvm use`；本机只做静态检查与 `go test -c` 编译校验，完整测试套件由 GitHub Actions CI 执行）：
 
 ```bash
-cd frontend && npm ci && npm run lint && npm run typecheck && npm test && npm run build
-cd .. && go run ./tools/openapigen && gofmt -s -l . && go vet ./... && go build ./...
+bash scripts/test-local.sh
 ```
 
 ## 许可证
