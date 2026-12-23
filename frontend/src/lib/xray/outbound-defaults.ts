@@ -89,7 +89,8 @@ export function createDefaultShadowsocksOutboundSettings(): ShadowsocksOutboundS
 
 export function createDefaultSocksOutboundSettings(): SocksOutboundSettings {
   return {
-    servers: [{ address: '', port: 1080, users: [] }],
+    address: '',
+    port: 1080,
   };
 }
 

@@ -12,6 +12,9 @@ import {
   TlsStreamSettingsSchema,
 } from '@/schemas/protocols/security';
 
+export const DEFAULT_REALITY_HOST = 'www.cloudflare.com';
+export const DEFAULT_REALITY_TARGET = `${DEFAULT_REALITY_HOST}:443`;
+
 const NETWORK_KEY_MAP = {
   tcp: 'tcpSettings',
   kcp: 'kcpSettings',

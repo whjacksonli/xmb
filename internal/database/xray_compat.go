@@ -549,6 +549,7 @@ func RewriteXrayTemplateCompat(raw string) (string, bool, error) {
 	changed := false
 	for _, rewrite := range []func(string) (string, bool, error){
 		rewriteFreedomDomainStrategy, rewriteDNSOutboundLegacyKeys, rewriteWireguardDomainStrategy, RewriteDNSOutboundQTypeZero,
+		rewriteTemplateSocks,
 	} {
 		next, didChange, err := rewrite(raw)
 		if err != nil {

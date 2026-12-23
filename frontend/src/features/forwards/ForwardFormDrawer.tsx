@@ -1082,7 +1082,7 @@ export function ForwardFormDrawer({
                                 onChange={(e) =>
                                   setExtProxy((prev) => ({ ...prev, sni: e.target.value }))
                                 }
-                                placeholder="www.microsoft.com"
+                                placeholder="www.example.com"
                                 className="font-mono text-xs"
                               />
                             </label>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Sparkles } from 'lucide-react';
 import { SideDrawer } from '@/components/ui/drawer';
 import { Button } from '@/components/ui/button';
@@ -6,6 +6,10 @@ import { Input, Textarea } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/select';
 import { JsonEditor } from '@/components/xmb/JsonEditor';
 import { createDefaultOutboundSettings } from '@/lib/xray/outbound-defaults';
+import {
+  buildFlatSocksSettings,
+  inspectSocksOutboundSettings,
+} from '@/lib/xray/socks-outbound';
 import { RandomUtil, Wireguard } from '@/utils';
 import { getMessage } from '@/utils/messageBus';
 
@@ -54,6 +58,11 @@ export function NodeOutboundDrawer({
   const isEdit = editingOutbound != null;
   const isProtectedTag =
     editingOutbound?.tag === 'direct' || editingOutbound?.tag === 'blocked';
+  const complexSocksReason = useMemo(() => {
+    if (!editingOutbound || editingOutbound.protocol !== 'socks') return null;
+    const inspection = inspectSocksOutboundSettings(editingOutbound.settings);
+    return inspection.kind === 'legacy_complex' ? inspection.message : null;
+  }, [editingOutbound]);
 
   const [mode, setMode] = useState<'form' | 'json'>('form');
   const [tag, setTag] = useState('');
@@ -94,13 +103,27 @@ export function NodeOutboundDrawer({
       const tls = (stream.tlsSettings || {}) as Record<string, unknown>;
       setSni(typeof tls.serverName === 'string' ? tls.serverName : '');
 
-      if (proto === 'socks' || proto === 'http') {
+      if (proto === 'socks') {
+        const inspection = inspectSocksOutboundSettings(st);
+        if (inspection.kind === 'legacy_complex') {
+          setMode('json');
+          setAddress(inspection.firstAddress);
+          setPort(String(inspection.firstPort ?? 1080));
+          setUsername('');
+          setPassword('');
+        } else {
+          setAddress(inspection.fields.address);
+          setPort(String(inspection.fields.port));
+          setUsername(inspection.fields.user);
+          setPassword(inspection.fields.pass);
+        }
+      } else if (proto === 'http') {
         const servers = Array.isArray(st.servers)
           ? (st.servers as Array<Record<string, unknown>>)
           : [];
         const srv = servers[0] || {};
         setAddress(typeof srv.address === 'string' ? srv.address : '');
-        setPort(String(srv.port || (proto === 'socks' ? 1080 : 8080)));
+        setPort(String(srv.port || 8080));
         const users = Array.isArray(srv.users)
           ? (srv.users as Array<Record<string, unknown>>)
           : [];
@@ -282,7 +305,24 @@ export function NodeOutboundDrawer({
       return null;
     }
 
-    if (protocol === 'socks' || protocol === 'http') {
+    if (protocol === 'socks') {
+      const prevSettings =
+        editingOutbound?.protocol === 'socks' ? editingOutbound.settings : undefined;
+      const inspection = inspectSocksOutboundSettings(prevSettings);
+      if (inspection.kind === 'legacy_complex') {
+        getMessage().error(`出站「${cleanTag}」${inspection.message}`);
+        return null;
+      }
+      base.settings = buildFlatSocksSettings(
+        {
+          address: cleanAddr,
+          port: portNum,
+          user: username,
+          pass: password,
+        },
+        inspection.preservedSettings,
+      );
+    } else if (protocol === 'http') {
       const serverObj: Record<string, unknown> = {
         address: cleanAddr,
         port: portNum,
@@ -290,7 +330,10 @@ export function NodeOutboundDrawer({
       if (username.trim() || password.trim()) {
         serverObj.users = [{ user: username.trim(), pass: password.trim() }];
       }
-      base.settings = { servers: [serverObj] };
+      base.settings = {
+        ...(editingOutbound?.protocol === 'http' ? editingOutbound.settings : {}),
+        servers: [serverObj],
+      };
     } else if (protocol === 'shadowsocks') {
       if (!password.trim()) {
         getMessage().error('请填写 Shadowsocks 密码');
@@ -411,6 +454,34 @@ export function NodeOutboundDrawer({
   };
 
   const switchToMode = (next: 'form' | 'json') => {
+    if (next === 'form' && mode === 'json') {
+      if (complexSocksReason) {
+        getMessage().error(
+          `出站「${editingOutbound?.tag || tag || 'socks'}」${complexSocksReason}`,
+        );
+        return;
+      }
+      try {
+        const parsed = JSON.parse(jsonText) as RawOutboundRecord;
+        if (
+          parsed &&
+          typeof parsed === 'object' &&
+          !Array.isArray(parsed) &&
+          parsed.protocol === 'socks'
+        ) {
+          const inspection = inspectSocksOutboundSettings(parsed.settings);
+          if (inspection.kind === 'legacy_complex') {
+            const label =
+              (typeof parsed.tag === 'string' && parsed.tag.trim()) || tag || 'socks';
+            getMessage().error(`出站「${label}」${inspection.message}`);
+            return;
+          }
+        }
+      } catch {
+        getMessage().error('JSON 语法错误，请先修正后再切换回表单模式');
+        return;
+      }
+    }
     if (next === 'json' && mode === 'form') {
       const preview = buildFromForm();
       if (preview) {
@@ -466,6 +537,15 @@ export function NodeOutboundDrawer({
             <span className="text-xs text-[color:var(--xmb-text-muted)]">系统保底出站标识不可改名</span>
           ) : null}
         </div>
+
+        {complexSocksReason ? (
+          <div
+            role="alert"
+            className="rounded-[10px] border border-[color:var(--xmb-warn)]/40 bg-[color:var(--xmb-warn)]/10 px-3 py-2 text-xs text-[color:var(--xmb-text)]"
+          >
+            当前 SOCKS5 出站{complexSocksReason}。
+          </div>
+        ) : null}
 
         {mode === 'json' ? (
           <div className="space-y-2">

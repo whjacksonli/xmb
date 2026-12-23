@@ -64,8 +64,6 @@ export const ShadowsocksOutboundFormSettingsSchema = z.object({
 });
 export type ShadowsocksOutboundFormSettings = z.infer<typeof ShadowsocksOutboundFormSettingsSchema>;
 
-// SOCKS / HTTP: panel only supports a single server, with optionally one
-// user (the adapter emits users: [] when user is empty).
 export const SocksOutboundFormSettingsSchema = z.object({
   address: z.string().default(''),
   port: PortSchema.default(1080),

@@ -295,3 +295,9 @@ flowchart LR
 - ✅ **安装结果文件双写兼容（修订阶段 2/3 中 `install-result.env` 仅写 `XUI_*` 的边界）**：`install.sh` 的 `write_install_result` 在保持 `/etc/xmb/install-result.env` 路径、`0600` 权限、`printf '%q'` 转义、`SERVER_IP_UNKNOWN` 回退及成功/失败均恢复调用方 `umask` 的前提下，同时双写等值的 `XMB_*`（`XMB_USERNAME`、`XMB_PASSWORD`、`XMB_PANEL_PORT`、`XMB_WEB_BASE_PATH`、`XMB_ACCESS_URL`、`XMB_API_TOKEN`、`XMB_DB_TYPE`）与原有 7 个 `XUI_*` 字段，兼顾新脚本 `XMB_*` 消费与外部存量 `XUI_*` 消费兼容。
 - ✅ **前端开发代理后端地址可配置**：`frontend/vite.config.js` 支持通过进程环境变量或 `frontend/.env.local` 配置 `VITE_BACKEND_URL`（默认 `http://localhost:2053`），自动同步作用于 HTTP 与 WebSocket（`http→ws`、`https→wss`）开发代理，保留既有 `webBasePath` 改写、SPA 路由绕过与构建行为。
 - ✅ **统一对外错误脱敏与本地门禁脚本**：扩展 `internal/util/common` 错误链包装与对外消息提取（保留 `Unwrap` 错误链，面板日志记录脱敏摘要，拦截内部 SQL/DSN/堆栈细节外泄至 API 响应，并在 HTTP 恢复中间件统一返回安全响应）；新增 `scripts/check-no-line-comments.sh` 与 `scripts/test-local.sh` 执行本地静态检查与编译验证（本机仅 `go test -c` 编译不运行测试，完整测试交由 CI）。
+
+### 已确认（2026-12-23 v2.1.1 测试补充）
+- **REALITY 默认推荐域名（2.1.1-2）**：从面板预设和主控、Agent 共用的默认探测列表移除 `www.microsoft.com`。新建入站及空值回退沿用现有首个候选 `www.cloudflare.com:443` 和对应的 SNI，保留手动输入及已配置的目标。
+- **Xray 版本切换（2.1.1-1）**：忽略版本号开头的 `v`，当前与目标版本相同时禁用升级并阻止重复请求。仅在当前版本为最新时提示「已是最新版本」，保留切换其他版本的能力。
+- **TLS 证书（2.1.1-3）**：入站表单使用文件证书时，OCSP Stapling 默认关闭，保留证书热重载。编辑时处理旧表单自动写入的 3600 秒默认值，保留其他显式设置。
+- **SOCKS5 出站（2.1.1-4）**：兼容旧版单服务器、单账号配置，按扁平格式读写、预检和下发，升级前保证节点使用兼容配置。保留出站标签、分流规则和认证信息，无法无损转换时明确提示。升级预检失败时显示出站标签及原因，隐藏凭据。

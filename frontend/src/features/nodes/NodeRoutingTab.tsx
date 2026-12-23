@@ -23,6 +23,11 @@ import type {
   NodeXraySetting,
 } from '@/generated/zod';
 import { parseOutboundLink } from '@/lib/xray/outbound-link-parser';
+import {
+  inspectSocksOutboundSettings,
+  normalizeSocksOutboundRecord,
+  summarizeSocksOutboundEndpoint,
+} from '@/lib/xray/socks-outbound';
 import { HttpUtil, RandomUtil } from '@/utils';
 import { getMessage } from '@/utils/messageBus';
 import { Button } from '@/components/ui/button';
@@ -119,6 +124,9 @@ function summarizeOutboundEndpoint(ob: RawOutboundRecord): string {
     const ep = typeof peers[0]?.endpoint === 'string' ? peers[0].endpoint : '';
     return ep || 'WireGuard 隧道';
   }
+  if (ob.protocol === 'socks') {
+    return summarizeSocksOutboundEndpoint(ob.settings);
+  }
   const servers = Array.isArray(st.servers) ? (st.servers as Array<Record<string, unknown>>) : [];
   if (servers[0]?.address) {
     return `${String(servers[0].address)}:${String(servers[0].port ?? '')}`;
@@ -161,6 +169,20 @@ function summarizeRuleMatchers(rule: RawRoutingRule): string[] {
     chips.push('全流量兜底匹配');
   }
   return chips;
+}
+
+function prepareOutboundsForWire(
+  list: RawOutboundRecord[],
+): { ok: true; outbounds: RawOutboundRecord[] } | { ok: false; error: string } {
+  const normalizedList: RawOutboundRecord[] = [];
+  for (const item of list) {
+    const normalized = normalizeSocksOutboundRecord(item);
+    if (!normalized.ok) {
+      return { ok: false, error: normalized.error };
+    }
+    normalizedList.push(normalized.outbound);
+  }
+  return { ok: true, outbounds: normalizedList };
 }
 
 function splitTokens(text: string): string[] {
@@ -378,13 +400,22 @@ export function NodeRoutingTab({ nodeId, isLocalNode, onSynced }: NodeRoutingTab
   };
 
   const handleTestSingleOutbound = async (ob: RawOutboundRecord) => {
+    const prepared = prepareOutboundsForWire(outbounds);
+    if (!prepared.ok) {
+      setProbeResults((prev) => ({ ...prev, [ob.tag]: { ok: false, error: prepared.error } }));
+      getMessage().error(prepared.error);
+      return;
+    }
+    const target = prepared.outbounds.find((item) => item.tag === ob.tag);
+    if (!target) return;
+
     setProbingTags((prev) => ({ ...prev, [ob.tag]: true }));
     try {
       const msg = await HttpUtil.post<NodeOutboundTestResult>(
         `/panel/api/nodes/testOutbound/${nodeId}`,
         {
-          outbound: ob,
-          allOutbounds: outbounds,
+          outbound: target,
+          allOutbounds: prepared.outbounds,
           url: probeUrl.trim() || 'https://www.google.com/generate_204',
           timeoutMs: 12000,
         },
@@ -577,25 +608,23 @@ export function NodeRoutingTab({ nodeId, isLocalNode, onSynced }: NodeRoutingTab
   };
 
   const buildCurrentPayload = () => {
-    if (editorMode === 'json') {
-      const synced = applyAdvancedJsonToState();
-      if (!synced) return null;
-      return {
-        outbounds: synced.outbounds,
-        routing: {
-          domainStrategy: synced.routing.domainStrategy || 'AsIs',
-          rules: synced.routing.rules || [],
-        },
-        ...(synced.dns ? { dns: synced.dns } : {}),
-      };
+    const current = editorMode === 'json'
+      ? applyAdvancedJsonToState()
+      : { outbounds, routing: { domainStrategy, rules }, dns: dnsObj };
+    if (!current) return null;
+    const prepared = prepareOutboundsForWire(current.outbounds);
+    if (!prepared.ok) {
+      getMessage().error(prepared.error);
+      setConfigTestResult({ ok: false, output: prepared.error });
+      return null;
     }
     return {
-      outbounds,
+      outbounds: prepared.outbounds,
       routing: {
-        domainStrategy,
-        rules,
+        domainStrategy: current.routing.domainStrategy || 'AsIs',
+        rules: current.routing.rules || [],
       },
-      ...(dnsObj ? { dns: dnsObj } : {}),
+      ...(current.dns ? { dns: current.dns } : {}),
     };
   };
 
@@ -815,6 +844,9 @@ export function NodeRoutingTab({ nodeId, isLocalNode, onSynced }: NodeRoutingTab
                     ob.protocol !== 'blackhole' &&
                     ob.protocol !== 'loopback' &&
                     ob.protocol !== 'dns';
+                  const isComplexLegacySocks =
+                    ob.protocol === 'socks' &&
+                    inspectSocksOutboundSettings(ob.settings).kind === 'legacy_complex';
                   const probing = Boolean(probingTags[ob.tag]);
                   const probeRes = probeResults[ob.tag];
 
@@ -829,6 +861,7 @@ export function NodeRoutingTab({ nodeId, isLocalNode, onSynced }: NodeRoutingTab
                             <Badge tone={isProtected ? 'neutral' : 'primary'}>
                               {ob.protocol.toUpperCase()}
                             </Badge>
+                            {isComplexLegacySocks ? <Badge tone="amber">需检查配置</Badge> : null}
                             {idx === 0 ? <Badge tone="green">默认主出站</Badge> : null}
                             {isProtected ? <Badge tone="neutral">系统保底</Badge> : null}
                           </div>

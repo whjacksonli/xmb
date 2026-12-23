@@ -29,7 +29,7 @@ func runSeeders(isUsersEmpty bool) error {
 	}
 
 	if empty && isUsersEmpty {
-		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "ApiTokensHash", "LegacyProxySettingsCleanup", "NodeInboundsAdopted", "AgentNodeApiServiceResync", "ResetIpLimitNoFail2ban", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix"}
+		seeders := []string{"UserPasswordHash", "ClientsTable", "InboundClientsArrayFix", "InboundClientTgIdFix2", "InboundClientSubIdFix", "FreedomFinalRulesReverseFix", "ApiTokensHash", "LegacyProxySettingsCleanup", "NodeInboundsAdopted", "AgentNodeApiServiceResync", "ResetIpLimitNoFail2ban", "FreedomDomainStrategyFix", "DNSOutboundLegacyKeysFix", "DNSOutboundQTypeZeroFix", "WireguardDomainStrategyFix", "XdnsFinalmaskNamesAddrsFix", socksSettingsSeeder}
 		for _, name := range seeders {
 			if err := db.Create(&model.HistoryOfSeeders{SeederName: name}).Error; err != nil {
 				return err
@@ -144,6 +144,7 @@ func runSeeders(isUsersEmpty bool) error {
 		{"DNSOutboundQTypeZeroFix", migrateDNSOutboundQTypeZero},
 		{"WireguardDomainStrategyFix", migrateWireguardDomainStrategy},
 		{"XdnsFinalmaskNamesAddrsFix", migrateXdnsFinalmaskShape},
+		{socksSettingsSeeder, migrateNodeSocksSettings},
 	} {
 		if !slices.Contains(seedersHistory, migration.name) {
 			if err := migration.run(); err != nil {

@@ -92,6 +92,7 @@ func (s *NodeService) SyncAgentNode(ctx context.Context, nodeID int) error {
 		Probes:    probes,
 	}, &res)
 	if err != nil {
+		err = xrayPreflightError(err)
 		_ = db.Model(model.Node{}).Where("id = ?", nodeID).Update("last_error", err.Error()).Error
 		s.BroadcastNodesIfConnected()
 		return err

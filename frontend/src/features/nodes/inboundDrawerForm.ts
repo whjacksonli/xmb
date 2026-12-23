@@ -4,7 +4,11 @@ import {
   type RawInboundRow,
 } from '@/lib/xray/inbound-form-adapter';
 import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
-import { fillStreamDefaults } from '@/lib/xray/stream-defaults';
+import {
+  DEFAULT_REALITY_HOST,
+  DEFAULT_REALITY_TARGET,
+  fillStreamDefaults,
+} from '@/lib/xray/stream-defaults';
 import { composeInboundTag } from '@/lib/xray/inbound-tag';
 import { vlessEncryptionAuthKind, type VlessAuthKind } from '@/lib/xray/vless-encryption';
 import type { TlsFingerprint, UtlsFingerprint } from '@/schemas/protocols/security/tls';
@@ -210,6 +214,37 @@ export type InboundWireBuildResult =
       fallbackPayload: FallbackSyncPayload;
     };
 
+const LEGACY_DEFAULT_OCSP_STAPLING = 3600;
+
+function findPrimaryFileCert(
+  certs: Array<Record<string, unknown>>,
+): Record<string, unknown> | undefined {
+  return certs.find(
+    (c) =>
+      (typeof c.certificateFile === 'string' && c.certificateFile.trim() !== '') ||
+      (typeof c.keyFile === 'string' && c.keyFile.trim() !== ''),
+  );
+}
+
+function buildTlsFileCertificate(
+  certFile: string,
+  keyFile: string,
+  prevCert?: Record<string, unknown>,
+): Record<string, unknown> {
+  const nextCert: Record<string, unknown> = prevCert ? { ...prevCert } : {};
+  delete nextCert.useFile;
+  delete nextCert.certificate;
+  delete nextCert.key;
+  nextCert.certificateFile = certFile;
+  nextCert.keyFile = keyFile;
+  const seconds = Number(prevCert?.ocspStapling);
+  nextCert.ocspStapling =
+    Number.isSafeInteger(seconds) && seconds > 0 && seconds !== LEGACY_DEFAULT_OCSP_STAPLING
+      ? seconds
+      : 0;
+  return nextCert;
+}
+
 export function parseLimitFallbackDraft(raw: unknown): {
   draft: LimitFallbackDraft;
   hasNonZero: boolean;
@@ -327,6 +362,7 @@ export function parseEditingInboundDraft(
   const certs = Array.isArray(tls.certificates)
     ? (tls.certificates as Array<Record<string, unknown>>)
     : [];
+  const primaryFileCert = findPrimaryFileCert(certs) ?? certs[0];
   const settingsObj = (form.settings || {}) as Record<string, unknown>;
   const decVal =
     typeof settingsObj.decryption === 'string' && settingsObj.decryption.trim()
@@ -368,11 +404,11 @@ export function parseEditingInboundDraft(
     xhttpDraft: parseXhttpTransportDraft(stream),
     hysteriaDraft: parseHysteriaTransportDraft(stream),
     realityTarget:
-      typeof rl.target === 'string' && rl.target ? rl.target : 'www.microsoft.com:443',
+      typeof rl.target === 'string' && rl.target ? rl.target : DEFAULT_REALITY_TARGET,
     realityServerNames:
       Array.isArray(rl.serverNames) && rl.serverNames.length > 0
         ? rl.serverNames.join(',')
-        : 'www.microsoft.com',
+        : DEFAULT_REALITY_HOST,
     realityPrivateKey: typeof rl.privateKey === 'string' ? rl.privateKey : '',
     realityPublicKey: typeof rlSub.publicKey === 'string' ? rlSub.publicKey : '',
     realityShortIds: Array.isArray(rl.shortIds)
@@ -383,8 +419,12 @@ export function parseEditingInboundDraft(
     limitFallbackDownload: downParsed.draft,
     limitFallbackOpen: upParsed.hasNonZero || downParsed.hasNonZero,
     tlsServerName: typeof tls.serverName === 'string' ? tls.serverName : '',
-    tlsCertFile: typeof certs[0]?.certificateFile === 'string' ? certs[0].certificateFile : '',
-    tlsKeyFile: typeof certs[0]?.keyFile === 'string' ? certs[0].keyFile : '',
+    tlsCertFile:
+      typeof primaryFileCert?.certificateFile === 'string'
+        ? primaryFileCert.certificateFile
+        : '',
+    tlsKeyFile:
+      typeof primaryFileCert?.keyFile === 'string' ? primaryFileCert.keyFile : '',
     tlsFingerprint: coerceTlsFingerprint(tlsSub.fingerprint ?? tls.fingerprint),
     tlsCertPin: Array.isArray(tlsSub.pinnedPeerCertSha256)
       ? tlsSub.pinnedPeerCertSha256.filter((x): x is string => typeof x === 'string').join(',')
@@ -424,11 +464,11 @@ export function createNewInboundDraft(
     httpUpgradeDraft: createDefaultHttpUpgradeDraft(`/${RandomUtil.randomLowerAndNum(8)}`),
     xhttpDraft: createDefaultXhttpDraft(`/${RandomUtil.randomLowerAndNum(8)}`),
     hysteriaDraft: createDefaultHysteriaDraft(),
-    realityTarget: realityPreset?.target || 'www.microsoft.com:443',
+    realityTarget: realityPreset?.target || DEFAULT_REALITY_TARGET,
     realityServerNames:
       realityPreset?.serverNames && realityPreset.serverNames.length > 0
         ? realityPreset.serverNames.join(',')
-        : 'www.microsoft.com',
+        : DEFAULT_REALITY_HOST,
     realityPrivateKey: '',
     realityPublicKey: '',
     realityShortIds: RandomUtil.randomShortIds(),
@@ -581,8 +621,8 @@ export function buildInboundWirePayload(input: InboundWireBuildInput): InboundWi
       show: typeof prevReality.show === 'boolean' ? prevReality.show : false,
       xver: typeof prevReality.xver === 'number' ? prevReality.xver : 0,
       ...prevReality,
-      target: input.realityTarget.trim() || 'www.microsoft.com:443',
-      serverNames: names.length > 0 ? names : ['www.microsoft.com'],
+      target: input.realityTarget.trim() || DEFAULT_REALITY_TARGET,
+      serverNames: names.length > 0 ? names : [DEFAULT_REALITY_HOST],
       privateKey: input.realityPrivateKey.trim(),
       minClientVer: typeof prevReality.minClientVer === 'string' ? prevReality.minClientVer : '',
       maxClientVer: typeof prevReality.maxClientVer === 'string' ? prevReality.maxClientVer : '',
@@ -614,12 +654,17 @@ export function buildInboundWirePayload(input: InboundWireBuildInput): InboundWi
   } else if (effectiveSec === 'tls') {
     const prevTls = parseJsonRecord(streamSeed.tlsSettings);
     const prevTlsSub = parseJsonRecord(prevTls.settings);
-    const prevCerts = Array.isArray(prevTls.certificates)
-      ? (prevTls.certificates as Array<Record<string, unknown>>)
+    const rawTls = parseJsonRecord(parseJsonRecord(baseForm.streamSettings).tlsSettings);
+    const certs = Array.isArray(rawTls.certificates)
+      ? (rawTls.certificates as Array<Record<string, unknown>>)
       : [];
-    const preservedInlineCerts = prevCerts.filter(
-      (c) => Array.isArray(c.certificate) && c.certificate.length > 0,
-    );
+    const primary = findPrimaryFileCert(certs);
+    const certificates = certs.filter((cert) => cert !== primary);
+    const file = input.tlsCertFile.trim();
+    const key = input.tlsKeyFile.trim();
+    if (file || key) {
+      certificates.splice(primary ? certs.indexOf(primary) : 0, 0, buildTlsFileCertificate(file, key, primary));
+    }
     const pins = input.tlsCertPin
       .split(',')
       .map((s) => s.trim())
@@ -629,16 +674,7 @@ export function buildInboundWirePayload(input: InboundWireBuildInput): InboundWi
       ...prevTls,
       serverName: input.tlsServerName.trim(),
       alpn: input.protocol === 'hysteria' ? ['h3'] : ['h2', 'http/1.1'],
-      certificates:
-        input.tlsCertFile.trim() || input.tlsKeyFile.trim()
-          ? [
-              {
-                certificateFile: input.tlsCertFile.trim(),
-                keyFile: input.tlsKeyFile.trim(),
-                ocspStapling: 3600,
-              },
-            ]
-          : preservedInlineCerts,
+      certificates,
       settings: {
         echConfigList: '',
         ...prevTlsSub,

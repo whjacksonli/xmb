@@ -159,20 +159,66 @@ describe('outbound-form-adapter: round-trip', () => {
     });
   });
 
-  it('socks emits users:[] when user is empty, users:[{...}] when set', () => {
-    const noUser = formValuesToWirePayload(rawOutboundToFormValues({
+  it('socks reads legacy and flat settings and always emits flat settings', () => {
+    const legacyNoUser = formValuesToWirePayload(rawOutboundToFormValues({
       protocol: 'socks',
       settings: { servers: [{ address: 's', port: 1080 }] },
     }));
-    expect(noUser.settings).toMatchObject({ servers: [{ users: [] }] });
+    expect(legacyNoUser.settings).toEqual({ address: 's', port: 1080 });
 
-    const withUser = formValuesToWirePayload(rawOutboundToFormValues({
+    const legacyWithUser = formValuesToWirePayload(rawOutboundToFormValues({
       protocol: 'socks',
       settings: { servers: [{ address: 's', port: 1080, users: [{ user: 'u', pass: 'p' }] }] },
     }));
-    expect(withUser.settings).toMatchObject({
-      servers: [{ users: [{ user: 'u', pass: 'p' }] }],
+    expect(legacyWithUser.settings).toEqual({
+      address: 's',
+      port: 1080,
+      user: 'u',
+      pass: 'p',
     });
+
+    const flatWithUser = formValuesToWirePayload(rawOutboundToFormValues({
+      protocol: 'socks',
+      settings: { address: 'flat.example', port: 1081, user: 'alice', pass: 'secret' },
+    }));
+    expect(flatWithUser.settings).toEqual({
+      address: 'flat.example',
+      port: 1081,
+      user: 'alice',
+      pass: 'secret',
+    });
+  });
+
+  it('socks rejects complex multi-server or multi-user legacy configs without silent truncation', () => {
+    expect(() =>
+      rawOutboundToFormValues({
+        protocol: 'socks',
+        settings: {
+          servers: [
+            { address: '1.1.1.1', port: 1080 },
+            { address: '2.2.2.2', port: 1081 },
+          ],
+        },
+      }),
+    ).toThrow(/多个|2 个/);
+
+    expect(() =>
+      rawOutboundToFormValues({
+        protocol: 'socks',
+        settings: {
+          servers: [
+            {
+              address: '1.1.1.1',
+              port: 1080,
+              users: [
+                { user: 'u1', pass: 'p1' },
+                { user: 'u2', pass: 'p2' },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toThrow(/2 个/);
   });
 
   it('http preserves top-level settings.headers across wire → form → wire (#5519)', () => {

@@ -732,36 +732,47 @@ func (s *NodeService) UpgradeAgentXray(ctx context.Context, nodeID int, version 
 	if !nodeXrayVersionRegex.MatchString(ver) {
 		return nil, common.NewError("invalid xray version:", version)
 	}
-	if targetNode, nErr := s.GetById(nodeID); nErr == nil && targetNode != nil {
-		if targetNode.IsExternal() {
-			return nil, common.NewError("自定义前置机不运行 Xray")
+	targetNode, err := s.GetById(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	if targetNode.IsExternal() {
+		return nil, common.NewError("自定义前置机不运行 Xray")
+	}
+	if targetNode.IsLocal() {
+		targetNode.XrayVersion = (&XrayService{}).GetXrayVersion()
+	}
+	if strings.TrimPrefix(strings.TrimSpace(targetNode.XrayVersion), "v") == strings.TrimPrefix(ver, "v") {
+		return nil, common.NewErrorf("当前已是 Xray %s，无需重复切换", ver)
+	}
+	if targetNode.IsLocal() {
+		if upErr := (&ServerService{}).UpdateXray(ver); upErr != nil {
+			return nil, xrayPreflightError(upErr)
 		}
-		if targetNode.IsLocal() {
-			if upErr := (&ServerService{}).UpdateXray(ver); upErr != nil {
-				return nil, upErr
-			}
-			updatedLocal, getErr := s.GetById(nodeID)
-			if getErr != nil {
-				return nil, getErr
-			}
-			if updatedLocal.InboundTags == nil {
-				updatedLocal.InboundTags = []string{}
-			}
-			s.BroadcastNodesIfConnected()
-			return updatedLocal, nil
+		targetNode.XrayVersion = (&XrayService{}).GetXrayVersion()
+		if targetNode.InboundTags == nil {
+			targetNode.InboundTags = []string{}
 		}
+		s.BroadcastNodesIfConnected()
+		return targetNode, nil
 	}
 	hub := agenthub.GetGlobal()
 	if hub == nil || !hub.IsOnline(nodeID) {
 		return nil, common.NewError("node agent is offline")
 	}
+	if targetNode.ConfigDirty || targetNode.ConfigRev != targetNode.AppliedRev {
+		if syncErr := s.SyncAgentNode(ctx, nodeID); syncErr != nil {
+			return nil, syncErr
+		}
+	}
 
 	var res agentproto.UpgradeXrayResult
-	err := hub.Call(ctx, nodeID, agentproto.MethodUpgradeXray, agentproto.UpgradeXrayRequest{
+	err = hub.Call(ctx, nodeID, agentproto.MethodUpgradeXray, agentproto.UpgradeXrayRequest{
 		Version: ver,
 	}, &res)
 	db := database.GetDB()
 	if err != nil {
+		err = xrayPreflightError(err)
 		_ = db.Model(model.Node{}).Where("id = ?", nodeID).Update("last_error", err.Error()).Error
 		s.BroadcastNodesIfConnected()
 		return nil, err
@@ -788,4 +799,22 @@ func (s *NodeService) UpgradeAgentXray(ctx context.Context, nodeID int, version 
 	}
 	s.BroadcastNodesIfConnected()
 	return updated, nil
+}
+
+var outboundConfigTag = regexp.MustCompile(`failed to build outbound config with tag ([^<>\r\n]{1,100}) >`)
+
+func xrayPreflightError(err error) error {
+	raw := err.Error()
+	if !strings.Contains(raw, "config test failed") && !strings.Contains(raw, "failed config test") &&
+		!strings.Contains(raw, "failed the config check") && !strings.Contains(raw, "failed to build outbound config") {
+		return err
+	}
+	detail := "请检查目标版本支持的配置格式"
+	if strings.Contains(raw, `SOCKS outbound "settings.servers"`) {
+		detail = "目标版本不支持旧版 SOCKS5 settings.servers，请在出站与分流中保存并下发新版配置"
+	}
+	if match := outboundConfigTag.FindStringSubmatch(raw); match != nil {
+		return common.NewErrorf("Xray 配置预检失败，出站「%s」配置不兼容，%s", strings.TrimSpace(match[1]), detail)
+	}
+	return common.NewErrorf("Xray 配置预检失败，%s", detail)
 }

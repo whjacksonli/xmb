@@ -178,6 +178,9 @@ func normalizeNodeOutboundsJSON(raw string) (string, error) {
 		seenTags[tag] = struct{}{}
 		item["tag"] = tag
 		item["protocol"] = proto
+		if _, err := database.FlattenSocksOutbound(item); err != nil {
+			return "", err
+		}
 		if tag == "direct" {
 			hasDirect = true
 		}
@@ -621,9 +624,24 @@ func (s *NodeService) TestNodeOutbound(ctx context.Context, nodeID int, input No
 			allRaw = json.RawMessage(st.Outbounds)
 		}
 	}
+	var outbound map[string]any
+	if err := json.Unmarshal([]byte(rawFieldToString(input.Outbound)), &outbound); err != nil || outbound == nil {
+		return nil, common.NewError("出站 JSON 格式无效")
+	}
+	if _, err := database.FlattenSocksOutbound(outbound); err != nil {
+		return nil, err
+	}
+	tested, err := json.Marshal(outbound)
+	if err != nil {
+		return nil, err
+	}
+	associated, err := normalizeNodeOutboundsJSON(rawFieldToString(allRaw))
+	if err != nil {
+		return nil, err
+	}
 	req := agentproto.TestOutboundRequest{
-		Outbound:     json.RawMessage(rawFieldToString(input.Outbound)),
-		AllOutbounds: json.RawMessage(rawFieldToString(allRaw)),
+		Outbound:     tested,
+		AllOutbounds: json.RawMessage(associated),
 		URL:          strings.TrimSpace(input.URL),
 		TimeoutMs:    input.TimeoutMs,
 	}

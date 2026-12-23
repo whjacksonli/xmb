@@ -1,6 +1,7 @@
 import { flattenXhttpExtra } from '@/schemas/protocols/stream/xhttp';
 import { OutboundDomainStrategySchema } from '@/schemas/protocols/outbound';
 import { dropEmptyFinalMask, normalizeStreamSettingsForWire } from '@/lib/xray/stream-wire-normalize';
+import { buildFlatSocksSettings, inspectSocksOutboundSettings } from '@/lib/xray/socks-outbound';
 import { Wireguard } from '@/utils';
 import type { Sniffing, SniffingDest } from '@/schemas/primitives';
 import type { OutboundDomainStrategy } from '@/schemas/protocols/outbound';
@@ -196,6 +197,14 @@ interface SimpleAuthFormSettings {
   port: number;
   user: string;
   pass: string;
+}
+
+function socksFromWire(raw: Raw): SimpleAuthFormSettings {
+  const inspection = inspectSocksOutboundSettings(raw);
+  if (inspection.kind === 'legacy_complex') {
+    throw new Error(inspection.message);
+  }
+  return inspection.fields;
 }
 
 function simpleAuthFromWire(raw: Raw, defaultPort: number): SimpleAuthFormSettings {
@@ -481,7 +490,7 @@ export function rawOutboundToFormValues(raw: RawOutboundRow): OutboundFormValues
     case 'vless':       typed = { protocol: 'vless',       settings: vlessFromWire(settings) }; break;
     case 'trojan':      typed = { protocol: 'trojan',      settings: trojanFromWire(settings) }; break;
     case 'shadowsocks': typed = { protocol: 'shadowsocks', settings: shadowsocksFromWire(settings) }; break;
-    case 'socks':       typed = { protocol: 'socks',       settings: simpleAuthFromWire(settings, 1080) }; break;
+    case 'socks':       typed = { protocol: 'socks',       settings: socksFromWire(settings) }; break;
     case 'http':        typed = { protocol: 'http',        settings: httpFromWire(settings) }; break;
     case 'wireguard':   typed = { protocol: 'wireguard',   settings: wireguardFromWire(settings) }; break;
     case 'hysteria':    typed = { protocol: 'hysteria',    settings: hysteriaFromWire(settings) }; break;
@@ -728,7 +737,7 @@ export function formValuesToWirePayload(values: OutboundFormValues): WireOutboun
     case 'vless':       settings = vlessToWire(values.settings); break;
     case 'trojan':      settings = trojanToWire(values.settings); break;
     case 'shadowsocks': settings = shadowsocksToWire(values.settings); break;
-    case 'socks':       settings = simpleAuthToWire(values.settings); break;
+    case 'socks':       settings = buildFlatSocksSettings(values.settings); break;
     case 'http':        settings = httpToWire(values.settings); break;
     case 'wireguard':   settings = wireguardToWire(values.settings); break;
     case 'hysteria':    settings = hysteriaToWire(values.settings); break;

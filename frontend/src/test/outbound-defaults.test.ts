@@ -95,9 +95,10 @@ describe('outbound default factories: shape snapshots', () => {
     });
   });
 
-  it('socks defaults to port 1080 with no users', () => {
+  it('socks defaults to flat address and port 1080 without auth', () => {
     expect(createDefaultSocksOutboundSettings()).toEqual({
-      servers: [{ address: '', port: 1080, users: [] }],
+      address: '',
+      port: 1080,
     });
   });
 
@@ -188,7 +189,7 @@ describe('outbound default factories: schema acceptance after stub fill-in', () 
 
   it('socks parses once address is filled', () => {
     const def = createDefaultSocksOutboundSettings();
-    def.servers[0].address = SAMPLE_ADDRESS;
+    def.address = SAMPLE_ADDRESS;
     expect(SocksOutboundSettingsSchema.safeParse(def).success).toBe(true);
   });
 

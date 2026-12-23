@@ -3,11 +3,13 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 
 	"github.com/whjacksonli/xmb/v2/internal/database"
 	"github.com/whjacksonli/xmb/v2/internal/database/model"
+	"github.com/whjacksonli/xmb/v2/internal/util/common"
 )
 
 func setupNodeXraySettingTestDB(t *testing.T) {
@@ -102,6 +104,12 @@ func TestNodeXraySettingSaveAndBuildConfigInvariants(t *testing.T) {
 		for _, ob := range outbounds {
 			tag, _ := ob["tag"].(string)
 			tags[tag] = true
+			if tag == "socks-ai" {
+				settings, _ := ob["settings"].(map[string]any)
+				if settings["address"] != "198.51.100.55" || settings["port"] != float64(1080) || settings["servers"] != nil {
+					t.Fatal("legacy SOCKS outbound was not flattened before delivery")
+				}
+			}
 		}
 		if !tags["socks-ai"] || !tags["direct"] || !tags["blocked"] {
 			t.Fatalf("expected socks-ai, direct, and blocked in outbounds, got %v", tags)
@@ -216,5 +224,29 @@ func TestLocalNodeXraySettingSyncsTemplateAndAppliesConfig(t *testing.T) {
 	}
 	if !hasLocalSocks || !hasDirect {
 		t.Fatalf("expected socks-local and direct in local Xray config, got %+v", outbounds)
+	}
+}
+
+func TestNodeUpgradeRejectsSameVersionBeforeRPC(t *testing.T) {
+	setupNodeXraySettingTestDB(t)
+	node := model.Node{Name: "same-version", Mode: "agent", XrayVersion: "26.12.22", Enable: true}
+	if err := database.GetDB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"v26.12.22", "26.12.22"} {
+		t.Run(version, func(t *testing.T) {
+			_, err := (&NodeService{}).UpgradeAgentXray(context.Background(), node.Id, version)
+			if err == nil || err.Error() != "当前已是 Xray v26.12.22，无需重复切换" {
+				t.Fatalf("unexpected upgrade result: %v", err)
+			}
+		})
+	}
+}
+
+func TestXrayUpgradeErrorRedactsConfig(t *testing.T) {
+	err := errors.New(`xray v26.12.22 failed config test: /etc/xmb-agent/config.json > infra/conf: failed to build outbound config with tag socks5 > common/errors: The feature SOCKS outbound "settings.servers" has been removed; pass=secret`)
+	got := common.PublicMessage(xrayPreflightError(err))
+	if got != "Xray 配置预检失败，出站「socks5」配置不兼容，目标版本不支持旧版 SOCKS5 settings.servers，请在出站与分流中保存并下发新版配置" {
+		t.Fatalf("unexpected public message: %q", got)
 	}
 }

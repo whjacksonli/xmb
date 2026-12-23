@@ -6,6 +6,18 @@ import (
 	"time"
 )
 
+func TestDefaultCandidatesExcludeMicrosoftWWW(t *testing.T) {
+	for _, target := range DefaultCandidates() {
+		host, _, err := SplitTarget(target, 443)
+		if err != nil {
+			t.Fatalf("invalid default target %q: %v", target, err)
+		}
+		if host == "www.microsoft.com" {
+			t.Errorf("unexpected default REALITY target %q", target)
+		}
+	}
+}
+
 func TestTLSVersionAndCurveNames(t *testing.T) {
 	t.Run("tls_versions", func(t *testing.T) {
 		cases := map[uint16]string{

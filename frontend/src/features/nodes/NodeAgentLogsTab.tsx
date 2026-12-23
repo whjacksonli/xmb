@@ -11,6 +11,19 @@ import { NativeSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { GlassCard, InnerTile } from '@/components/xmb/GlassCard';
 
+export function normalizeXrayVersion(version: string | undefined | null): string {
+  return (version ?? '').trim().replace(/^v/i, '');
+}
+
+export function isSameXrayVersion(
+  a: string | undefined | null,
+  b: string | undefined | null,
+): boolean {
+  const left = normalizeXrayVersion(a);
+  const right = normalizeXrayVersion(b);
+  return left !== '' && right !== '' && left === right;
+}
+
 export interface NodeAgentLogsTabProps {
   node: Node;
   onOpenInstallModal: () => void;
@@ -106,11 +119,13 @@ export function NodeAgentLogsTab({
     return raw.filter((line) => line.toLowerCase().includes(kw));
   }, [logsQuery.data?.lines, keyword]);
 
-  const effectiveTargetVersion =
-    selectedVersion || (versionsQuery.data && versionsQuery.data[0]) || '';
+  const latestXrayVersion = versionsQuery.data?.[0] ?? '';
+  const effectiveTargetVersion = selectedVersion || latestXrayVersion;
+  const isLatestXrayVersion = isSameXrayVersion(node.xrayVersion, latestXrayVersion);
+  const isSameTargetVersion = isSameXrayVersion(node.xrayVersion, effectiveTargetVersion);
 
   const handleUpgradeXray = async () => {
-    if (!effectiveTargetVersion) return;
+    if (upgrading || !effectiveTargetVersion || isSameTargetVersion) return;
     setUpgrading(true);
     try {
       const msg = await HttpUtil.post(`/panel/api/nodes/installXray/${node.id}`, {
@@ -269,13 +284,16 @@ export function NodeAgentLogsTab({
         </GlassCard>
 
         <GlassCard className="space-y-3 p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-[color:var(--xmb-text)]">
               Xray-core 版本管理与升级
             </h3>
-            <span className="font-mono text-xs text-[color:var(--xmb-text-muted)]">
-              当前：{node.xrayVersion || '未知'}
-            </span>
+            <div className="flex items-center gap-1.5">
+              {isLatestXrayVersion ? <Badge tone="green">已是最新版本</Badge> : null}
+              <span className="font-mono text-xs text-[color:var(--xmb-text-muted)]">
+                当前：{node.xrayVersion || '未知'}
+              </span>
+            </div>
           </div>
 
           <p className="text-xs text-[color:var(--xmb-text-muted)]">
@@ -304,7 +322,7 @@ export function NodeAgentLogsTab({
             <div className="flex items-end">
               <Button
                 className="w-full"
-                disabled={upgrading || !effectiveTargetVersion}
+                disabled={upgrading || !effectiveTargetVersion || isSameTargetVersion}
                 onClick={() => {
                   void handleUpgradeXray();
                 }}
@@ -314,6 +332,12 @@ export function NodeAgentLogsTab({
               </Button>
             </div>
           </div>
+
+          {isSameTargetVersion && !isLatestXrayVersion ? (
+            <p className="text-xs text-[color:var(--xmb-text-muted)]">
+              当前节点已运行所选版本。
+            </p>
+          ) : null}
 
           {node.xrayError ? (
             <InnerTile className="border border-[color:var(--xmb-danger)]/40 text-xs text-[color:var(--xmb-danger)]">

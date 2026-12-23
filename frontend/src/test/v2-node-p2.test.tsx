@@ -6,6 +6,7 @@ import type { Node } from '@/generated/zod';
 import { HttpUtil } from '@/utils';
 import { NodeRoutingTab } from '@/features/nodes/NodeRoutingTab';
 import { NodeRealityTab } from '@/features/nodes/NodeRealityTab';
+import { createNewInboundDraft, parseEditingInboundDraft } from '@/features/nodes/inboundDrawerForm';
 import { NodeAgentLogsTab } from '@/features/nodes/NodeAgentLogsTab';
 
 const mockNode: Node = {
@@ -86,7 +87,23 @@ describe('XMB v2 P2 node workbench tabs', () => {
     expect(postSpy).toHaveBeenCalled();
   });
 
-  it('scans REALITY targets from current node perspective and triggers inbound prefill', async () => {
+  it('defaults new REALITY inbounds to the first preset and preserves saved targets', () => {
+    expect(createNewInboundDraft()).toMatchObject({
+      realityTarget: 'www.cloudflare.com:443',
+      realityServerNames: 'www.cloudflare.com',
+    });
+    const draft = parseEditingInboundDraft({
+      protocol: 'vless',
+      streamSettings: {
+        security: 'reality',
+        realitySettings: { target: 'www.microsoft.com:443', serverNames: ['www.microsoft.com'] },
+      },
+    });
+    expect(draft.realityTarget).toBe('www.microsoft.com:443');
+    expect(draft.realityServerNames).toBe('www.microsoft.com');
+  });
+
+  it('excludes www.microsoft.com from REALITY presets but accepts it as a custom target', async () => {
     vi.spyOn(HttpUtil, 'post').mockResolvedValue({
       success: true,
       msg: '',
@@ -119,7 +136,16 @@ describe('XMB v2 P2 node workbench tabs', () => {
       <NodeRealityTab node={mockNode} onUseTargetForInbound={onSelect} />,
     );
 
+    const targets = screen.getByLabelText(/候选域名或 CIDR/) as HTMLTextAreaElement;
+    expect(targets.value).toContain('www.cloudflare.com:443');
+    expect(targets.value).not.toContain('www.microsoft.com');
+    fireEvent.change(targets, { target: { value: 'www.microsoft.com:443' } });
     fireEvent.click(screen.getByRole('button', { name: /从本节点开始扫描/ }));
+    expect(HttpUtil.post).toHaveBeenCalledWith(
+      '/panel/api/nodes/scanReality/12',
+      expect.objectContaining({ targets: 'www.microsoft.com:443' }),
+      expect.anything(),
+    );
 
     await waitFor(() => {
       expect(screen.getByText('14 ms')).toBeTruthy();

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CheckCircle2, Plus, Radar, Sparkles, Star, XCircle } from 'lucide-react';
 import type { Node, RealityScanResult } from '@/generated/zod';
+import { DEFAULT_REALITY_TARGET } from '@/lib/xray/stream-defaults';
 import { HttpUtil } from '@/utils';
 import { getMessage } from '@/utils/messageBus';
 import { Button } from '@/components/ui/button';
@@ -9,8 +10,7 @@ import { Input, Textarea } from '@/components/ui/input';
 import { GlassCard, InnerTile } from '@/components/xmb/GlassCard';
 
 const PRESET_GLOBAL = [
-  'www.cloudflare.com:443',
-  'www.microsoft.com:443',
+  DEFAULT_REALITY_TARGET,
   'www.amazon.com:443',
   'aws.amazon.com:443',
   'www.samsung.com:443',
@@ -140,7 +140,7 @@ export function NodeRealityTab({ node, onUseTargetForInbound }: NodeRealityTabPr
             <Textarea
               value={targetsText}
               onChange={(e) => setTargetsText(e.target.value)}
-              placeholder="www.cloudflare.com:443"
+              placeholder={DEFAULT_REALITY_TARGET}
               className="min-h-[110px] font-mono text-xs"
             />
           </label>

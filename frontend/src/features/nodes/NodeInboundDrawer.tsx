@@ -8,6 +8,7 @@ import { NativeSelect } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import type { RealityScanResult } from '@/generated/zod';
 import type { RawInboundRow } from '@/lib/xray/inbound-form-adapter';
+import { DEFAULT_REALITY_HOST, DEFAULT_REALITY_TARGET } from '@/lib/xray/stream-defaults';
 import { vlessEncryptionAuthKind, type VlessAuthKind } from '@/lib/xray/vless-encryption';
 import type { TlsFingerprint, UtlsFingerprint } from '@/schemas/protocols/security/tls';
 import { HttpUtil, RandomUtil } from '@/utils';
@@ -101,8 +102,8 @@ export function NodeInboundDrawer({
     createDefaultHysteriaDraft(),
   );
 
-  const [realityTarget, setRealityTarget] = useState('www.microsoft.com:443');
-  const [realityServerNames, setRealityServerNames] = useState('www.microsoft.com');
+  const [realityTarget, setRealityTarget] = useState(DEFAULT_REALITY_TARGET);
+  const [realityServerNames, setRealityServerNames] = useState(DEFAULT_REALITY_HOST);
   const [realityPrivateKey, setRealityPrivateKey] = useState('');
   const [realityPublicKey, setRealityPublicKey] = useState('');
   const [realityShortIds, setRealityShortIds] = useState('');

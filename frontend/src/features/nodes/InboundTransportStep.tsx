@@ -722,7 +722,7 @@ export function InboundTransportStep({
                           onChange={(e) =>
                             patchXhttpDownload({ realityServerName: e.target.value })
                           }
-                          placeholder="www.microsoft.com"
+                          placeholder="www.example.com"
                         />
                       </label>
                     </div>

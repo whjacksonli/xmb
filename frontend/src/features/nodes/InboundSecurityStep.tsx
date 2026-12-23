@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/select';
 import type { RealityScanResult } from '@/generated/zod';
+import { DEFAULT_REALITY_HOST, DEFAULT_REALITY_TARGET } from '@/lib/xray/stream-defaults';
 import type { TlsFingerprint, UtlsFingerprint } from '@/schemas/protocols/security/tls';
 import { REALITY_FINGERPRINT_OPTIONS, TLS_FINGERPRINT_OPTIONS } from './inboundTransportDraft';
 import type { LimitFallbackDraft } from './inboundDrawerForm';
@@ -206,7 +207,7 @@ export function InboundSecurityStep({
                   <Input
                     value={realityTarget}
                     onChange={(e) => onRealityTargetChange(e.target.value)}
-                    placeholder="www.microsoft.com:443"
+                    placeholder={DEFAULT_REALITY_TARGET}
                   />
                 </label>
                 <label className="block space-y-1">
@@ -216,7 +217,7 @@ export function InboundSecurityStep({
                   <Input
                     value={realityServerNames}
                     onChange={(e) => onRealityServerNamesChange(e.target.value)}
-                    placeholder="www.microsoft.com"
+                    placeholder={DEFAULT_REALITY_HOST}
                   />
                 </label>
               </div>
