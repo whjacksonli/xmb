@@ -35,10 +35,6 @@ type subExternalProxy struct {
 	VlessRoute           string
 }
 
-func buildRelaySubLinkForInbound(ib *model.Inbound, client model.Client, relayHost string, relayPort int, remark string) string {
-	return buildRelaySubLinkForInboundWithXhttp(ib, client, relayHost, relayPort, remark, nil)
-}
-
 func buildRelaySubLinkForInboundWithXhttp(
 	ib *model.Inbound,
 	client model.Client,

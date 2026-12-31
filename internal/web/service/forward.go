@@ -1759,9 +1759,7 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 				if sc.Auth != "" {
 					client.Auth = sc.Auth
 				}
-				if sc.Flow != "" {
-					client.Flow = sc.Flow
-				}
+				client.Flow = sc.Flow
 				if sc.Security != "" {
 					client.Security = sc.Security
 				}
@@ -1771,7 +1769,7 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 		if !client.Enable {
 			continue
 		}
-		if override := flowByClient[rec.Id]; override != "" {
+		if override, hasOverride := flowByClient[rec.Id]; hasOverride {
 			client.Flow = override
 		}
 		uri := buildRelaySubLinkForInboundWithXhttp(&ib, client, relayHost, fwd.ListenPort, remark, chainXhttp)

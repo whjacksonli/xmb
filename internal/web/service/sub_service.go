@@ -359,9 +359,7 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 					if sc.Auth != "" {
 						client.Auth = sc.Auth
 					}
-					if sc.Flow != "" {
-						client.Flow = sc.Flow
-					}
+					client.Flow = sc.Flow
 					if sc.Security != "" {
 						client.Security = sc.Security
 					}
@@ -378,7 +376,7 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 		if !client.Enable {
 			continue
 		}
-		if override, hasOverride := flowByInbound[ib.Id]; hasOverride && override != "" {
+		if override, hasOverride := flowByInbound[ib.Id]; hasOverride {
 			client.Flow = override
 		}
 
