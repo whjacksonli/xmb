@@ -32,15 +32,28 @@ func (s *ClientService) UpdateByEmailJSON(inboundSvc *InboundService, email stri
 	}
 	keepInboundFlows := true
 	allowRenewal := true
-	for field := range fields {
+	var explicitInboundFlows map[int]string
+	for field, raw := range fields {
 		if strings.EqualFold(field, "flow") {
 			keepInboundFlows = false
+		}
+		if strings.EqualFold(field, "inboundFlows") {
+			if len(raw) > 0 && string(raw) != "null" {
+				explicitInboundFlows = make(map[int]string)
+				if err := json.Unmarshal(raw, &explicitInboundFlows); err != nil {
+					return false, err
+				}
+			}
 		}
 		if strings.EqualFold(field, "enable") && !updated.Enable {
 			allowRenewal = false
 		}
 	}
-	return s.update(inboundSvc, record.Id, updated, keepInboundFlows, allowRenewal, inboundFilter)
+	return s.update(inboundSvc, record.Id, updated, keepInboundFlows, allowRenewal, explicitInboundFlows, inboundFilter)
+}
+
+func (s *ClientService) GetInboundFlowsForRecord(recordID int) (map[int]string, error) {
+	return inboundFlowOverrides(recordID)
 }
 
 func inboundFlowOverrides(recordID int) (map[int]string, error) {

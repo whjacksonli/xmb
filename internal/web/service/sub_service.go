@@ -446,7 +446,8 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 			if fwdRemark == "" {
 				fwdRemark = composeChainSubRemark(hopNames, node, ib)
 			}
-			relayLink := strings.TrimSpace(buildRelaySubLinkForInbound(ib, client, relayHost, chain.entry.ListenPort, fwdRemark))
+			chainXhttp := resolveChainXhttpSubConfig(chain.hops)
+			relayLink := strings.TrimSpace(buildRelaySubLinkForInboundWithXhttp(ib, client, relayHost, chain.entry.ListenPort, fwdRemark, chainXhttp))
 			if relayLink == "" {
 				continue
 			}
@@ -510,7 +511,8 @@ func (s *SubService) resolveSubItems(rec *model.ClientRecord, reqHost string) ([
 			}
 			fwdRemark = composeExternalChainSubRemark(hopNames, termLabel)
 		}
-		rewritten, rErr := RewriteExternalProxyURI(chain.terminalExternal.ExternalLink, relayHost, chain.entry.ListenPort, fwdRemark)
+		chainXhttp := resolveChainXhttpSubConfig(chain.hops)
+		rewritten, rErr := RewriteExternalProxyURIWithXhttp(chain.terminalExternal.ExternalLink, relayHost, chain.entry.ListenPort, fwdRemark, chainXhttp)
 		if rErr != nil || strings.TrimSpace(rewritten) == "" {
 			continue
 		}

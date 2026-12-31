@@ -72,6 +72,9 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 	if err := validateClientSubID(client.SubID); err != nil {
 		return false, err
 	}
+	if err := validateInboundFlowOverrides(payload.InboundFlows); err != nil {
+		return false, err
+	}
 
 	if !client.Enable {
 		client.Enable = true
@@ -155,7 +158,7 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		if err := s.fillProtocolDefaults(&client, inbound); err != nil {
 			return needRestart, err
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(client, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInboundWithOverrides(client, inbound, payload.InboundFlows)}})
 		if mErr != nil {
 			return needRestart, mErr
 		}
@@ -168,6 +171,13 @@ func (s *ClientService) Create(inboundSvc *InboundService, payload *ClientCreate
 		}
 		if nr {
 			needRestart = true
+		}
+	}
+	if requestedFlow := strings.TrimSpace(client.Flow); requestedFlow != "" {
+		if err := database.GetDB().Model(&model.ClientRecord{}).
+			Where("email = ? AND flow = ?", client.Email, "").
+			UpdateColumn("flow", requestedFlow).Error; err != nil {
+			return needRestart, err
 		}
 	}
 	return needRestart, nil
@@ -196,11 +206,40 @@ func (s *ClientService) fillProtocolDefaults(c *model.Client, ib *model.Inbound)
 	return nil
 }
 
+func normalizeClientFlowOverride(flow string) (string, error) {
+	trimmed := strings.TrimSpace(flow)
+	switch trimmed {
+	case "", "xtls-rprx-vision", "xtls-rprx-vision-udp443":
+		return trimmed, nil
+	default:
+		return "", common.NewError("unsupported client flow:", trimmed)
+	}
+}
+
+func validateInboundFlowOverrides(flows map[int]string) error {
+	for _, flow := range flows {
+		if _, err := normalizeClientFlowOverride(flow); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func clientWithInboundFlow(c model.Client, ib *model.Inbound) model.Client {
 	if !inboundCanEnableTlsFlow(string(ib.Protocol), ib.StreamSettings, ib.Settings) {
 		c.Flow = ""
 	}
 	return c
+}
+
+func clientForInboundWithOverrides(base model.Client, ib *model.Inbound, overrides map[int]string) model.Client {
+	c := base
+	if overrides != nil {
+		if ov, exists := overrides[ib.Id]; exists {
+			c.Flow = strings.TrimSpace(ov)
+		}
+	}
+	return clientWithInboundFlow(c, ib)
 }
 
 func shadowsocksMethodFromSettings(settings string) string {
@@ -299,10 +338,10 @@ func applyShadowsocksClientMethod(clients []any, settings map[string]any) {
 }
 
 func (s *ClientService) Update(inboundSvc *InboundService, id int, updated model.Client, inboundFilter ...int) (bool, error) {
-	return s.update(inboundSvc, id, updated, false, true, inboundFilter)
+	return s.update(inboundSvc, id, updated, false, true, nil, inboundFilter)
 }
 
-func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, keepInboundFlows, allowRenewal bool, inboundFilter []int) (bool, error) {
+func (s *ClientService) update(inboundSvc *InboundService, id int, updated model.Client, keepInboundFlows, allowRenewal bool, explicitInboundFlows map[int]string, inboundFilter []int) (bool, error) {
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
@@ -377,6 +416,17 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			return false, err
 		}
 	}
+	if len(explicitInboundFlows) > 0 {
+		if err := validateInboundFlowOverrides(explicitInboundFlows); err != nil {
+			return false, err
+		}
+		if inboundFlows == nil {
+			inboundFlows = make(map[int]string, len(explicitInboundFlows))
+		}
+		for ibId, flowVal := range explicitInboundFlows {
+			inboundFlows[ibId] = strings.TrimSpace(flowVal)
+		}
+	}
 
 	if updated.Email != existing.Email {
 		var collisionCount int64
@@ -420,8 +470,10 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 			continue
 		}
 		clientForInbound := updated
-		if keepInboundFlows {
-			clientForInbound.Flow = inboundFlows[ibId]
+		if inboundFlows != nil {
+			if ov, exists := inboundFlows[ibId]; exists {
+				clientForInbound.Flow = ov
+			}
 		}
 		if err := s.fillProtocolDefaults(&clientForInbound, inbound); err != nil {
 			return needRestart, err
@@ -480,6 +532,14 @@ func (s *ClientService) update(inboundSvc *InboundService, id int, updated model
 		Where("id = ?", id).
 		UpdateColumn("ad_tag", updated.AdTag).Error; err != nil {
 		return needRestart, err
+	}
+
+	if !keepInboundFlows {
+		if err := database.GetDB().Model(&model.ClientRecord{}).
+			Where("id = ?", id).
+			UpdateColumn("flow", strings.TrimSpace(updated.Flow)).Error; err != nil {
+			return needRestart, err
+		}
 	}
 
 	if err := database.GetDB().Model(&model.ClientRecord{}).
@@ -578,6 +638,13 @@ func (s *ClientService) Delete(inboundSvc *InboundService, id int, keepTraffic b
 }
 
 func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []int) (bool, error) {
+	return s.AttachWithFlows(inboundSvc, id, inboundIds, nil)
+}
+
+func (s *ClientService) AttachWithFlows(inboundSvc *InboundService, id int, inboundIds []int, inboundFlows map[int]string) (bool, error) {
+	if err := validateInboundFlowOverrides(inboundFlows); err != nil {
+		return false, err
+	}
 	existing, err := s.GetByID(id)
 	if err != nil {
 		return false, err
@@ -592,7 +659,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 	}
 
 	clientWire := existing.ToClient()
-	flow, ffErr := s.EffectiveFlow(nil, id)
+	flow, ffErr := s.IntendedFlow(nil, existing)
 	if ffErr != nil {
 		return false, ffErr
 	}
@@ -612,7 +679,7 @@ func (s *ClientService) Attach(inboundSvc *InboundService, id int, inboundIds []
 		if err := s.fillProtocolDefaults(&copyClient, inbound); err != nil {
 			return needRestart, err
 		}
-		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientWithInboundFlow(copyClient, inbound)}})
+		settingsPayload, mErr := json.Marshal(map[string][]model.Client{"clients": {clientForInboundWithOverrides(copyClient, inbound, inboundFlows)}})
 		if mErr != nil {
 			return needRestart, mErr
 		}
@@ -649,6 +716,10 @@ func (s *ClientService) DetachByEmail(inboundSvc *InboundService, inboundId int,
 }
 
 func (s *ClientService) AttachByEmail(inboundSvc *InboundService, email string, inboundIds []int) (bool, error) {
+	return s.AttachByEmailWithFlows(inboundSvc, email, inboundIds, nil)
+}
+
+func (s *ClientService) AttachByEmailWithFlows(inboundSvc *InboundService, email string, inboundIds []int, inboundFlows map[int]string) (bool, error) {
 	if email == "" {
 		return false, common.NewError("client email is required")
 	}
@@ -656,7 +727,7 @@ func (s *ClientService) AttachByEmail(inboundSvc *InboundService, email string, 
 	if err != nil {
 		return false, err
 	}
-	return s.Attach(inboundSvc, rec.Id, inboundIds)
+	return s.AttachWithFlows(inboundSvc, rec.Id, inboundIds, inboundFlows)
 }
 
 func (s *ClientService) DetachByEmailMany(inboundSvc *InboundService, email string, inboundIds []int) (bool, error) {

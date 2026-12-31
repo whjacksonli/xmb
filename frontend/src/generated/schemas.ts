@@ -1307,6 +1307,14 @@ export const SCHEMAS: Record<string, unknown> = {
       },
       "upstreamBrokenReason": {
         "type": "string"
+      },
+      "xhttpSubConfig": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ForwardXhttpSubConfig"
+          }
+        ],
+        "nullable": true
       }
     },
     "required": [
@@ -1473,6 +1481,14 @@ export const SCHEMAS: Record<string, unknown> = {
       "totalBytes": {
         "format": "int64",
         "type": "integer"
+      },
+      "xhttpSubConfig": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ForwardXhttpSubConfig"
+          }
+        ],
+        "nullable": true
       }
     },
     "required": [
@@ -1568,6 +1584,108 @@ export const SCHEMAS: Record<string, unknown> = {
       "clientId",
       "link",
       "remark"
+    ],
+    "type": "object"
+  },
+  "ForwardXhttpSubConfig": {
+    "properties": {
+      "downlinkAddress": {
+        "example": "203.0.113.20",
+        "type": "string"
+      },
+      "downlinkAlpn": {
+        "type": "string"
+      },
+      "downlinkFingerprint": {
+        "example": "chrome",
+        "type": "string"
+      },
+      "downlinkHost": {
+        "type": "string"
+      },
+      "downlinkPath": {
+        "example": "/xhttp",
+        "type": "string"
+      },
+      "downlinkPort": {
+        "example": 443,
+        "type": "integer"
+      },
+      "downlinkPublicKey": {
+        "type": "string"
+      },
+      "downlinkSecurity": {
+        "example": "reality",
+        "type": "string"
+      },
+      "downlinkShortId": {
+        "type": "string"
+      },
+      "downlinkSni": {
+        "example": "www.cloudflare.com",
+        "type": "string"
+      },
+      "downlinkSpiderX": {
+        "example": "/",
+        "type": "string"
+      },
+      "downlinkXPaddingBytes": {
+        "example": "100-1000",
+        "type": "string"
+      },
+      "enabled": {
+        "example": true,
+        "type": "boolean"
+      },
+      "uplinkAddress": {
+        "type": "string"
+      },
+      "uplinkAlpn": {
+        "type": "string"
+      },
+      "uplinkFingerprint": {
+        "type": "string"
+      },
+      "uplinkHost": {
+        "type": "string"
+      },
+      "uplinkMode": {
+        "example": "stream-up",
+        "type": "string"
+      },
+      "uplinkPath": {
+        "example": "/up",
+        "type": "string"
+      },
+      "uplinkPort": {
+        "example": 0,
+        "type": "integer"
+      },
+      "uplinkPublicKey": {
+        "type": "string"
+      },
+      "uplinkSecurity": {
+        "type": "string"
+      },
+      "uplinkShortId": {
+        "type": "string"
+      },
+      "uplinkSni": {
+        "type": "string"
+      },
+      "uplinkSpiderX": {
+        "type": "string"
+      },
+      "uplinkXPaddingBytes": {
+        "example": "100-1000",
+        "type": "string"
+      }
+    },
+    "required": [
+      "downlinkAddress",
+      "downlinkPort",
+      "downlinkSecurity",
+      "enabled"
     ],
     "type": "object"
   },

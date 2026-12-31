@@ -69,6 +69,9 @@ func initModels() error {
 	if err := migrateExternalFrontAndSubColumns(); err != nil {
 		return err
 	}
+	if err := stripResidualFlowsOnIneligibleInbounds(); err != nil {
+		return err
+	}
 	if IsPostgres() {
 		if err := resyncPostgresSequences(db, models); err != nil {
 			log.Printf("Error resyncing postgres sequences: %v", err)
@@ -110,7 +113,7 @@ func migrateMultiHopForwardColumns() error {
 func migrateExternalFrontAndSubColumns() error {
 	migrator := db.Migrator()
 	if migrator.HasTable(&model.Forward{}) {
-		for _, col := range []string{"TargetHostCustom", "ExternalLink", "SubRemark", "SubSortIndex"} {
+		for _, col := range []string{"TargetHostCustom", "ExternalLink", "SubRemark", "SubSortIndex", "XhttpSubConfigRaw"} {
 			if !migrator.HasColumn(&model.Forward{}, col) {
 				if err := migrator.AddColumn(&model.Forward{}, col); err != nil && !isIgnorableDuplicateColumnErr(db, err, &model.Forward{}) {
 					return err
@@ -132,6 +135,93 @@ func migrateExternalFrontAndSubColumns() error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+func migrationInboundCanEnableTlsFlow(streamSettings, settings string) bool {
+	if strings.TrimSpace(streamSettings) == "" {
+		return false
+	}
+	var stream struct {
+		Network  string `json:"network"`
+		Security string `json:"security"`
+	}
+	if err := json.Unmarshal([]byte(streamSettings), &stream); err != nil {
+		return false
+	}
+	if strings.TrimSpace(settings) != "" {
+		var s struct {
+			Encryption string `json:"encryption"`
+			Decryption string `json:"decryption"`
+		}
+		if json.Unmarshal([]byte(settings), &s) == nil {
+			enc := strings.TrimSpace(s.Encryption)
+			dec := strings.TrimSpace(s.Decryption)
+			if (enc != "" && enc != "none") || (dec != "" && dec != "none") {
+				return true
+			}
+		}
+	}
+	return stream.Network == "tcp" && (stream.Security == "tls" || stream.Security == "reality")
+}
+
+func stripResidualFlowsOnIneligibleInbounds() error {
+	var inbounds []model.Inbound
+	if err := db.Where("protocol = ? AND stream_settings <> ''", model.VLESS).Find(&inbounds).Error; err != nil {
+		return err
+	}
+	dirtyNodes := make(map[int]struct{})
+	for i := range inbounds {
+		ib := &inbounds[i]
+		if migrationInboundCanEnableTlsFlow(ib.StreamSettings, ib.Settings) {
+			continue
+		}
+		var settings map[string]any
+		if err := json.Unmarshal([]byte(ib.Settings), &settings); err != nil || settings == nil {
+			continue
+		}
+		rawClients, ok := settings["clients"].([]any)
+		if !ok || len(rawClients) == 0 {
+			continue
+		}
+		changed := false
+		for idx := range rawClients {
+			cm, ok := rawClients[idx].(map[string]any)
+			if !ok {
+				continue
+			}
+			if flow, _ := cm["flow"].(string); flow != "" {
+				cm["flow"] = ""
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		encoded, err := json.MarshalIndent(settings, "", "  ")
+		if err != nil {
+			continue
+		}
+		if err := db.Model(&model.Inbound{}).Where("id = ?", ib.Id).Update("settings", string(encoded)).Error; err != nil {
+			return err
+		}
+		if err := db.Model(&model.ClientInbound{}).
+			Where("inbound_id = ? AND flow_override <> ''", ib.Id).
+			Update("flow_override", "").Error; err != nil {
+			return err
+		}
+		if ib.NodeID != nil && *ib.NodeID > 0 {
+			dirtyNodes[*ib.NodeID] = struct{}{}
+		}
+	}
+	for nid := range dirtyNodes {
+		_ = db.Model(&model.Node{}).
+			Where("id = ? AND mode = ?", nid, "agent").
+			Updates(map[string]any{
+				"config_rev":   gorm.Expr("COALESCE(config_rev, 0) + 1"),
+				"config_dirty": true,
+			}).Error
 	}
 	return nil
 }

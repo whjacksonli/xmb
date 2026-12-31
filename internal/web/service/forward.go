@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -29,23 +28,24 @@ type ForwardListFilter struct {
 }
 
 type ForwardFormInput struct {
-	RelayNodeID      int    `json:"relayNodeId" form:"relayNodeId" example:"2"`
-	ListenPort       int    `json:"listenPort" form:"listenPort" example:"30012"`
-	Network          string `json:"network" form:"network" example:"tcp,udp"`
-	TargetInboundID  *int   `json:"targetInboundId,omitempty" form:"targetInboundId"`
-	TargetForwardID  *int   `json:"targetForwardId,omitempty" form:"targetForwardId"`
-	TargetHost       string `json:"targetHost" form:"targetHost" example:"jp1.example.com"`
-	TargetPort       int    `json:"targetPort" form:"targetPort" example:"443"`
-	TargetHostCustom *bool  `json:"targetHostCustom,omitempty" form:"targetHostCustom"`
-	ExternalLink     string `json:"externalLink,omitempty" form:"externalLink"`
-	SubRemark        string `json:"subRemark,omitempty" form:"subRemark"`
-	SubSortIndex     *int   `json:"subSortIndex,omitempty" form:"subSortIndex"`
-	Remark           string `json:"remark" form:"remark" example:"专线转发"`
-	ClientID         *int   `json:"clientId,omitempty" form:"clientId"`
-	TotalBytes       int64  `json:"totalBytes" form:"totalBytes"`
-	ExpiryTime       int64  `json:"expiryTime" form:"expiryTime"`
-	Enable           *bool  `json:"enable,omitempty" form:"enable"`
-	ForceDirectSub   *bool  `json:"forceDirectSub,omitempty" form:"forceDirectSub"`
+	RelayNodeID      int                          `json:"relayNodeId" form:"relayNodeId" example:"2"`
+	ListenPort       int                          `json:"listenPort" form:"listenPort" example:"30012"`
+	Network          string                       `json:"network" form:"network" example:"tcp,udp"`
+	TargetInboundID  *int                         `json:"targetInboundId,omitempty" form:"targetInboundId"`
+	TargetForwardID  *int                         `json:"targetForwardId,omitempty" form:"targetForwardId"`
+	TargetHost       string                       `json:"targetHost" form:"targetHost" example:"jp1.example.com"`
+	TargetPort       int                          `json:"targetPort" form:"targetPort" example:"443"`
+	TargetHostCustom *bool                        `json:"targetHostCustom,omitempty" form:"targetHostCustom"`
+	ExternalLink     string                       `json:"externalLink,omitempty" form:"externalLink"`
+	XhttpSubConfig   *model.ForwardXhttpSubConfig `json:"xhttpSubConfig,omitempty"`
+	SubRemark        string                       `json:"subRemark,omitempty" form:"subRemark"`
+	SubSortIndex     *int                         `json:"subSortIndex,omitempty" form:"subSortIndex"`
+	Remark           string                       `json:"remark" form:"remark" example:"专线转发"`
+	ClientID         *int                         `json:"clientId,omitempty" form:"clientId"`
+	TotalBytes       int64                        `json:"totalBytes" form:"totalBytes"`
+	ExpiryTime       int64                        `json:"expiryTime" form:"expiryTime"`
+	Enable           *bool                        `json:"enable,omitempty" form:"enable"`
+	ForceDirectSub   *bool                        `json:"forceDirectSub,omitempty" form:"forceDirectSub"`
 }
 
 type ForwardShareLink struct {
@@ -324,6 +324,7 @@ func (s *ForwardService) enrichForwardsScope(db *gorm.DB, rows []*model.Forward,
 
 	for _, r := range rows {
 		r.Tag = r.InboundTag()
+		r.XhttpSubConfig = r.ParsedXhttpSubConfig()
 		if r.SubSortIndex == model.ForwardExplicitFirstSortIndex || r.SubSortIndex < 1 {
 			r.SubSortIndex = 1
 		}
@@ -960,6 +961,19 @@ func (s *ForwardService) prepareForwardFields(in ForwardFormInput, existing *mod
 	}
 	subRemark := strings.TrimSpace(in.SubRemark)
 
+	xhttpSubRaw := ""
+	var xhttpSubParsed *model.ForwardXhttpSubConfig
+	if in.XhttpSubConfig != nil {
+		var xErr error
+		xhttpSubRaw, xhttpSubParsed, xErr = normalizeAndValidateForwardXhttpSubConfig(in.XhttpSubConfig)
+		if xErr != nil {
+			return nil, xErr
+		}
+	} else if existing != nil {
+		xhttpSubRaw = existing.XhttpSubConfigRaw
+		xhttpSubParsed = existing.ParsedXhttpSubConfig()
+	}
+
 	var up, down int64
 	if existing != nil {
 		up = existing.Up
@@ -971,26 +985,28 @@ func (s *ForwardService) prepareForwardFields(in ForwardFormInput, existing *mod
 	}
 
 	out := &model.Forward{
-		RelayNodeID:      in.RelayNodeID,
-		ListenPort:       listenPort,
-		Network:          network,
-		TargetInboundID:  targetInboundID,
-		TargetForwardID:  targetForwardID,
-		TargetHost:       targetHost,
-		TargetPort:       targetPort,
-		TargetHostCustom: targetHostCustom,
-		ExternalLink:     externalLink,
-		SubRemark:        subRemark,
-		SubSortIndex:     subSortIndex,
-		Remark:           strings.TrimSpace(in.Remark),
-		ClientID:         clientID,
-		TotalBytes:       totalBytes,
-		ExpiryTime:       expiryTime,
-		Up:               up,
-		Down:             down,
-		Enable:           enable,
-		ForceDirectSub:   forceDirectSub,
-		AutoDisabled:     autoDisabled,
+		RelayNodeID:       in.RelayNodeID,
+		ListenPort:        listenPort,
+		Network:           network,
+		TargetInboundID:   targetInboundID,
+		TargetForwardID:   targetForwardID,
+		TargetHost:        targetHost,
+		TargetPort:        targetPort,
+		TargetHostCustom:  targetHostCustom,
+		ExternalLink:      externalLink,
+		XhttpSubConfigRaw: xhttpSubRaw,
+		XhttpSubConfig:    xhttpSubParsed,
+		SubRemark:         subRemark,
+		SubSortIndex:      subSortIndex,
+		Remark:            strings.TrimSpace(in.Remark),
+		ClientID:          clientID,
+		TotalBytes:        totalBytes,
+		ExpiryTime:        expiryTime,
+		Up:                up,
+		Down:              down,
+		Enable:            enable,
+		ForceDirectSub:    forceDirectSub,
+		AutoDisabled:      autoDisabled,
 	}
 	if existing != nil {
 		out.Id = existing.Id
@@ -1112,6 +1128,7 @@ func (s *ForwardService) Update(ctx context.Context, id int, in ForwardFormInput
 			"target_port":        prepared.TargetPort,
 			"target_host_custom": prepared.TargetHostCustom,
 			"external_link":      prepared.ExternalLink,
+			"xhttp_sub_config":   prepared.XhttpSubConfigRaw,
 			"sub_remark":         prepared.SubRemark,
 			"sub_sort_index":     prepared.SubSortIndex,
 			"remark":             prepared.Remark,
@@ -1612,7 +1629,8 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 			}
 			remark = composeExternalChainSubRemark(hopNames, termLabel)
 		}
-		uri, rErr := RewriteExternalProxyURI(terminalExternalFwd.ExternalLink, relayHost, fwd.ListenPort, remark)
+		chainXhttp := resolveChainXhttpSubConfig(hops)
+		uri, rErr := RewriteExternalProxyURIWithXhttp(terminalExternalFwd.ExternalLink, relayHost, fwd.ListenPort, remark, chainXhttp)
 		if rErr != nil || strings.TrimSpace(uri) == "" {
 			return []ForwardShareLink{}, nil
 		}
@@ -1720,18 +1738,9 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 		return nil, err
 	}
 
-	var settings map[string]any
-	_ = json.Unmarshal([]byte(ib.Settings), &settings)
-	if settings == nil {
-		settings = map[string]any{}
-	}
-	var stream map[string]any
-	_ = json.Unmarshal([]byte(ib.StreamSettings), &stream)
-	if stream == nil {
-		stream = map[string]any{}
-	}
 	inboundSvc := InboundService{}
 	storedClients, _ := inboundSvc.GetClients(&ib)
+	chainXhttp := resolveChainXhttpSubConfig(hops)
 
 	out := make([]ForwardShareLink, 0, len(records))
 	for _, rec := range records {
@@ -1765,7 +1774,7 @@ func (s *ForwardService) GetShareLinks(id int, reqHost string) ([]ForwardShareLi
 		if override := flowByClient[rec.Id]; override != "" {
 			client.Flow = override
 		}
-		uri := buildSingleProtocolSubLink(&ib, settings, stream, client, relayHost, fwd.ListenPort, "same", remark, nil)
+		uri := buildRelaySubLinkForInboundWithXhttp(&ib, client, relayHost, fwd.ListenPort, remark, chainXhttp)
 		if uri == "" {
 			continue
 		}

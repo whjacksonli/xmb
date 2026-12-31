@@ -141,20 +141,22 @@ func (a *ClientController) get(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "get"), err)
 		return
 	}
-	flow, err := a.clientService.EffectiveFlow(nil, rec.Id)
+	flow, err := a.clientService.IntendedFlow(nil, rec)
+	if err != nil {
+		jsonMsg(c, I18nWeb(c, "get"), err)
+		return
+	}
+	inboundFlows, err := a.clientService.GetInboundFlowsForRecord(rec.Id)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "get"), err)
 		return
 	}
 	rec.Flow = flow
-	// Consumed bytes (up+down, including cross-node global overlay) so API
-	// consumers can pair usage with the client's totalGB quota (#4973).
-	// Best-effort: a traffic lookup failure must not break the client fetch.
 	var usedTraffic int64
 	if t, tErr := a.inboundService.GetClientTrafficByEmail(email); tErr == nil && t != nil {
 		usedTraffic = t.Up + t.Down
 	}
-	jsonObj(c, gin.H{"client": rec, "inboundIds": inboundIds, "externalLinks": externalLinks, "usedTraffic": usedTraffic}, nil)
+	jsonObj(c, gin.H{"client": rec, "inboundIds": inboundIds, "inboundFlows": inboundFlows, "externalLinks": externalLinks, "usedTraffic": usedTraffic}, nil)
 }
 
 func (a *ClientController) create(c *gin.Context) {
@@ -217,7 +219,8 @@ func (a *ClientController) delete(c *gin.Context) {
 }
 
 type attachDetachBody struct {
-	InboundIds []int `json:"inboundIds"`
+	InboundIds   []int          `json:"inboundIds"`
+	InboundFlows map[int]string `json:"inboundFlows,omitempty"`
 }
 
 type externalLinksBody struct {
@@ -231,7 +234,7 @@ func (a *ClientController) attach(c *gin.Context) {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return
 	}
-	needRestart, err := a.clientService.AttachByEmail(&a.inboundService, email, body.InboundIds)
+	needRestart, err := a.clientService.AttachByEmailWithFlows(&a.inboundService, email, body.InboundIds, body.InboundFlows)
 	if err != nil {
 		jsonMsg(c, I18nWeb(c, "somethingWentWrong"), err)
 		return

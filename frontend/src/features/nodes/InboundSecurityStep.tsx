@@ -7,7 +7,7 @@ import type { RealityScanResult } from '@/generated/zod';
 import { DEFAULT_REALITY_HOST, DEFAULT_REALITY_TARGET } from '@/lib/xray/stream-defaults';
 import type { TlsFingerprint, UtlsFingerprint } from '@/schemas/protocols/security/tls';
 import { REALITY_FINGERPRINT_OPTIONS, TLS_FINGERPRINT_OPTIONS } from './inboundTransportDraft';
-import type { LimitFallbackDraft } from './inboundDrawerForm';
+import { mergeRealityTargetServerNames, type LimitFallbackDraft } from './inboundDrawerForm';
 
 export interface InboundSecurityStepProps {
   protocol: string;
@@ -173,10 +173,11 @@ export function InboundSecurityStep({
                 {inlineScanResults.length > 0 ? (
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                     {inlineScanResults.map((item) => {
-                      const sans =
+                      const rawSans =
                         Array.isArray(item.serverNames) && item.serverNames.length > 0
-                          ? item.serverNames.slice(0, 3)
+                          ? item.serverNames
                           : [item.host];
+                      const sans = mergeRealityTargetServerNames(item.target, rawSans).slice(0, 3);
                       return (
                         <button
                           key={item.target}

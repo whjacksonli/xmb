@@ -648,62 +648,111 @@ type ForwardProbeSample struct {
 
 const ForwardExplicitFirstSortIndex = -1
 
-type Forward struct {
-	Id               int    `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
-	RelayNodeID      int    `json:"relayNodeId" form:"relayNodeId" gorm:"column:relay_node_id;index" example:"2"`
-	ListenPort       int    `json:"listenPort" form:"listenPort" gorm:"column:listen_port" example:"30012"`
-	Network          string `json:"network" form:"network" gorm:"column:network;default:tcp,udp" example:"tcp,udp"`
-	TargetInboundID  *int   `json:"targetInboundId,omitempty" form:"targetInboundId" gorm:"column:target_inbound_id;index"`
-	TargetForwardID  *int   `json:"targetForwardId,omitempty" form:"targetForwardId" gorm:"column:target_forward_id;index"`
-	TargetHost       string `json:"targetHost" form:"targetHost" gorm:"column:target_host" example:"jp1.example.com"`
-	TargetPort       int    `json:"targetPort" form:"targetPort" gorm:"column:target_port" example:"443"`
-	TargetHostCustom bool   `json:"targetHostCustom" form:"targetHostCustom" gorm:"column:target_host_custom;default:false" example:"false"`
-	ExternalLink     string `json:"externalLink,omitempty" form:"externalLink" gorm:"column:external_link;type:text"`
-	SubRemark        string `json:"subRemark,omitempty" form:"subRemark" gorm:"column:sub_remark"`
-	SubSortIndex     int    `json:"subSortIndex" form:"subSortIndex" gorm:"column:sub_sort_index;default:1" example:"1"`
-	Remark           string `json:"remark" form:"remark" gorm:"column:remark" example:"专线转发"`
-	ClientID         *int   `json:"clientId,omitempty" form:"clientId" gorm:"column:client_id;index"`
-	TotalBytes       int64  `json:"totalBytes" form:"totalBytes" gorm:"column:total_bytes;default:0"`
-	ExpiryTime       int64  `json:"expiryTime" form:"expiryTime" gorm:"column:expiry_time;default:0"`
-	Up               int64  `json:"up" gorm:"column:up;default:0"`
-	Down             int64  `json:"down" gorm:"column:down;default:0"`
-	Enable           bool   `json:"enable" form:"enable" gorm:"column:enable;default:true" example:"true"`
-	ForceDirectSub   bool   `json:"forceDirectSub" form:"forceDirectSub" gorm:"column:force_direct_sub;default:false" example:"false"`
-	AutoDisabled     bool   `json:"autoDisabled" gorm:"column:auto_disabled;default:false"`
-	CreatedAt        int64  `json:"createdAt" gorm:"column:created_at;autoCreateTime:milli" example:"1700000000"`
-	UpdatedAt        int64  `json:"updatedAt" gorm:"column:updated_at;autoUpdateTime:milli" example:"1700000000"`
+type ForwardXhttpSubConfig struct {
+	Enabled               bool   `json:"enabled" example:"true"`
+	UplinkAddress         string `json:"uplinkAddress,omitempty" example:""`
+	UplinkPort            int    `json:"uplinkPort,omitempty" example:"0"`
+	UplinkMode            string `json:"uplinkMode,omitempty" example:"stream-up"`
+	UplinkPath            string `json:"uplinkPath,omitempty" example:"/up"`
+	UplinkHost            string `json:"uplinkHost,omitempty" example:""`
+	UplinkXPaddingBytes   string `json:"uplinkXPaddingBytes,omitempty" example:"100-1000"`
+	UplinkSecurity        string `json:"uplinkSecurity,omitempty" example:""`
+	UplinkSNI             string `json:"uplinkSni,omitempty" example:""`
+	UplinkFingerprint     string `json:"uplinkFingerprint,omitempty" example:""`
+	UplinkAlpn            string `json:"uplinkAlpn,omitempty" example:""`
+	UplinkPublicKey       string `json:"uplinkPublicKey,omitempty" example:""`
+	UplinkShortId         string `json:"uplinkShortId,omitempty" example:""`
+	UplinkSpiderX         string `json:"uplinkSpiderX,omitempty" example:""`
+	DownlinkAddress       string `json:"downlinkAddress" example:"203.0.113.20"`
+	DownlinkPort          int    `json:"downlinkPort" example:"443"`
+	DownlinkPath          string `json:"downlinkPath,omitempty" example:"/xhttp"`
+	DownlinkHost          string `json:"downlinkHost,omitempty" example:""`
+	DownlinkXPaddingBytes string `json:"downlinkXPaddingBytes,omitempty" example:"100-1000"`
+	DownlinkSecurity      string `json:"downlinkSecurity" example:"reality"`
+	DownlinkSNI           string `json:"downlinkSni,omitempty" example:"www.cloudflare.com"`
+	DownlinkFingerprint   string `json:"downlinkFingerprint,omitempty" example:"chrome"`
+	DownlinkAlpn          string `json:"downlinkAlpn,omitempty" example:""`
+	DownlinkPublicKey     string `json:"downlinkPublicKey,omitempty" example:""`
+	DownlinkShortId       string `json:"downlinkShortId,omitempty" example:""`
+	DownlinkSpiderX       string `json:"downlinkSpiderX,omitempty" example:"/"`
+}
 
-	Tag                      string               `json:"tag" gorm:"-" example:"fwd-1"`
-	RelayNodeName            string               `json:"relayNodeName,omitempty" gorm:"-"`
-	RelayNodeMode            string               `json:"relayNodeMode,omitempty" gorm:"-"`
-	RelayCountryCode         string               `json:"relayCountryCode,omitempty" gorm:"-"`
-	RelayPublicHost          string               `json:"relayPublicHost,omitempty" gorm:"-"`
-	LandingNodeID            int                  `json:"landingNodeId,omitempty" gorm:"-"`
-	LandingNodeName          string               `json:"landingNodeName,omitempty" gorm:"-"`
-	LandingCountryCode       string               `json:"landingCountryCode,omitempty" gorm:"-"`
-	TargetInboundRemark      string               `json:"targetInboundRemark,omitempty" gorm:"-"`
-	TargetInboundProtocol    string               `json:"targetInboundProtocol,omitempty" gorm:"-"`
-	TargetForwardRemark      string               `json:"targetForwardRemark,omitempty" gorm:"-"`
-	TargetForwardListenPort  int                  `json:"targetForwardListenPort,omitempty" gorm:"-"`
-	TerminalInboundID        int                  `json:"terminalInboundId,omitempty" gorm:"-"`
-	TerminalNodeID           int                  `json:"terminalNodeId,omitempty" gorm:"-"`
-	TerminalNodeName         string               `json:"terminalNodeName,omitempty" gorm:"-"`
-	TerminalExternalProtocol string               `json:"terminalExternalProtocol,omitempty" gorm:"-"`
-	DownstreamUp             int64                `json:"downstreamUp,omitempty" gorm:"-"`
-	DownstreamDown           int64                `json:"downstreamDown,omitempty" gorm:"-"`
-	DownstreamSource         string               `json:"downstreamSource,omitempty" gorm:"-"`
-	ChainDisplay             string               `json:"chainDisplay,omitempty" gorm:"-"`
-	UpstreamBrokenReason     string               `json:"upstreamBrokenReason,omitempty" gorm:"-"`
-	ClientEmail              string               `json:"clientEmail,omitempty" gorm:"-"`
-	LiveUp                   int64                `json:"liveUp" gorm:"-"`
-	LiveDown                 int64                `json:"liveDown" gorm:"-"`
-	LatencyMs                int                  `json:"latencyMs" gorm:"-"`
-	LossPct                  int                  `json:"lossPct" gorm:"-"`
-	ConsecutiveFails         int                  `json:"consecutiveFails" gorm:"-"`
-	ProbeSamples             []ForwardProbeSample `json:"probeSamples" gorm:"-"`
+type Forward struct {
+	Id                int    `json:"id" form:"id" gorm:"primaryKey;autoIncrement" example:"1"`
+	RelayNodeID       int    `json:"relayNodeId" form:"relayNodeId" gorm:"column:relay_node_id;index" example:"2"`
+	ListenPort        int    `json:"listenPort" form:"listenPort" gorm:"column:listen_port" example:"30012"`
+	Network           string `json:"network" form:"network" gorm:"column:network;default:tcp,udp" example:"tcp,udp"`
+	TargetInboundID   *int   `json:"targetInboundId,omitempty" form:"targetInboundId" gorm:"column:target_inbound_id;index"`
+	TargetForwardID   *int   `json:"targetForwardId,omitempty" form:"targetForwardId" gorm:"column:target_forward_id;index"`
+	TargetHost        string `json:"targetHost" form:"targetHost" gorm:"column:target_host" example:"jp1.example.com"`
+	TargetPort        int    `json:"targetPort" form:"targetPort" gorm:"column:target_port" example:"443"`
+	TargetHostCustom  bool   `json:"targetHostCustom" form:"targetHostCustom" gorm:"column:target_host_custom;default:false" example:"false"`
+	ExternalLink      string `json:"externalLink,omitempty" form:"externalLink" gorm:"column:external_link;type:text"`
+	XhttpSubConfigRaw string `json:"-" gorm:"column:xhttp_sub_config;type:text"`
+	SubRemark         string `json:"subRemark,omitempty" form:"subRemark" gorm:"column:sub_remark"`
+	SubSortIndex      int    `json:"subSortIndex" form:"subSortIndex" gorm:"column:sub_sort_index;default:1" example:"1"`
+	Remark            string `json:"remark" form:"remark" gorm:"column:remark" example:"专线转发"`
+	ClientID          *int   `json:"clientId,omitempty" form:"clientId" gorm:"column:client_id;index"`
+	TotalBytes        int64  `json:"totalBytes" form:"totalBytes" gorm:"column:total_bytes;default:0"`
+	ExpiryTime        int64  `json:"expiryTime" form:"expiryTime" gorm:"column:expiry_time;default:0"`
+	Up                int64  `json:"up" gorm:"column:up;default:0"`
+	Down              int64  `json:"down" gorm:"column:down;default:0"`
+	Enable            bool   `json:"enable" form:"enable" gorm:"column:enable;default:true" example:"true"`
+	ForceDirectSub    bool   `json:"forceDirectSub" form:"forceDirectSub" gorm:"column:force_direct_sub;default:false" example:"false"`
+	AutoDisabled      bool   `json:"autoDisabled" gorm:"column:auto_disabled;default:false"`
+	CreatedAt         int64  `json:"createdAt" gorm:"column:created_at;autoCreateTime:milli" example:"1700000000"`
+	UpdatedAt         int64  `json:"updatedAt" gorm:"column:updated_at;autoUpdateTime:milli" example:"1700000000"`
+
+	Tag                      string                 `json:"tag" gorm:"-" example:"fwd-1"`
+	RelayNodeName            string                 `json:"relayNodeName,omitempty" gorm:"-"`
+	RelayNodeMode            string                 `json:"relayNodeMode,omitempty" gorm:"-"`
+	RelayCountryCode         string                 `json:"relayCountryCode,omitempty" gorm:"-"`
+	RelayPublicHost          string                 `json:"relayPublicHost,omitempty" gorm:"-"`
+	LandingNodeID            int                    `json:"landingNodeId,omitempty" gorm:"-"`
+	LandingNodeName          string                 `json:"landingNodeName,omitempty" gorm:"-"`
+	LandingCountryCode       string                 `json:"landingCountryCode,omitempty" gorm:"-"`
+	TargetInboundRemark      string                 `json:"targetInboundRemark,omitempty" gorm:"-"`
+	TargetInboundProtocol    string                 `json:"targetInboundProtocol,omitempty" gorm:"-"`
+	TargetForwardRemark      string                 `json:"targetForwardRemark,omitempty" gorm:"-"`
+	TargetForwardListenPort  int                    `json:"targetForwardListenPort,omitempty" gorm:"-"`
+	TerminalInboundID        int                    `json:"terminalInboundId,omitempty" gorm:"-"`
+	TerminalNodeID           int                    `json:"terminalNodeId,omitempty" gorm:"-"`
+	TerminalNodeName         string                 `json:"terminalNodeName,omitempty" gorm:"-"`
+	TerminalExternalProtocol string                 `json:"terminalExternalProtocol,omitempty" gorm:"-"`
+	DownstreamUp             int64                  `json:"downstreamUp,omitempty" gorm:"-"`
+	DownstreamDown           int64                  `json:"downstreamDown,omitempty" gorm:"-"`
+	DownstreamSource         string                 `json:"downstreamSource,omitempty" gorm:"-"`
+	ChainDisplay             string                 `json:"chainDisplay,omitempty" gorm:"-"`
+	UpstreamBrokenReason     string                 `json:"upstreamBrokenReason,omitempty" gorm:"-"`
+	ClientEmail              string                 `json:"clientEmail,omitempty" gorm:"-"`
+	LiveUp                   int64                  `json:"liveUp" gorm:"-"`
+	LiveDown                 int64                  `json:"liveDown" gorm:"-"`
+	LatencyMs                int                    `json:"latencyMs" gorm:"-"`
+	LossPct                  int                    `json:"lossPct" gorm:"-"`
+	ConsecutiveFails         int                    `json:"consecutiveFails" gorm:"-"`
+	ProbeSamples             []ForwardProbeSample   `json:"probeSamples" gorm:"-"`
+	XhttpSubConfig           *ForwardXhttpSubConfig `json:"xhttpSubConfig,omitempty" gorm:"-"`
 }
 
 func (Forward) TableName() string { return "forwards" }
+
+func (f *Forward) ParsedXhttpSubConfig() *ForwardXhttpSubConfig {
+	if f == nil {
+		return nil
+	}
+	if f.XhttpSubConfig != nil {
+		return f.XhttpSubConfig
+	}
+	raw := strings.TrimSpace(f.XhttpSubConfigRaw)
+	if raw == "" {
+		return nil
+	}
+	var cfg ForwardXhttpSubConfig
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+		return nil
+	}
+	return &cfg
+}
 
 func (f *Forward) InboundTag() string {
 	return fmt.Sprintf("fwd-%d", f.Id)

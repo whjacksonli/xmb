@@ -49,6 +49,56 @@ func (s *ClientService) EffectiveFlow(tx *gorm.DB, recordId int) (string, error)
 	return flows[0], nil
 }
 
+func (s *ClientService) IntendedFlow(tx *gorm.DB, rec *model.ClientRecord) (string, error) {
+	if rec == nil {
+		return "", nil
+	}
+	if tx == nil {
+		tx = database.GetDB()
+	}
+	flow, err := s.EffectiveFlow(tx, rec.Id)
+	if err != nil || flow != "" {
+		return flow, err
+	}
+	if strings.TrimSpace(rec.Flow) == "" {
+		return "", nil
+	}
+	hasTcpFlowIb, err := hasAttachedTcpFlowCapableInbound(tx, rec.Id)
+	if err != nil {
+		return "", err
+	}
+	if hasTcpFlowIb {
+		return "", nil
+	}
+	return strings.TrimSpace(rec.Flow), nil
+}
+
+func hasAttachedTcpFlowCapableInbound(tx *gorm.DB, clientID int) (bool, error) {
+	var rows []struct {
+		Protocol       string `gorm:"column:protocol"`
+		StreamSettings string `gorm:"column:stream_settings"`
+		Settings       string `gorm:"column:settings"`
+	}
+	err := tx.Table("client_inbounds").
+		Select("inbounds.protocol AS protocol, inbounds.stream_settings AS stream_settings, inbounds.settings AS settings").
+		Joins("JOIN inbounds ON inbounds.id = client_inbounds.inbound_id").
+		Where("client_inbounds.client_id = ?", clientID).
+		Scan(&rows).Error
+	if err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if !inboundCanEnableTlsFlow(r.Protocol, r.StreamSettings, r.Settings) {
+			continue
+		}
+		network, _ := inboundStreamNetworkAndSecurity(r.Protocol, r.StreamSettings)
+		if network == "tcp" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // EffectiveFlowsByEmails resolves the intended flow (non-empty flow_override,
 // lowest inbound_id first — same rule as EffectiveFlow) for many clients in one
 // query, keyed by email. Emails absent from the result carry no flow anywhere.

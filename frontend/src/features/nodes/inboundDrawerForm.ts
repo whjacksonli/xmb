@@ -4,6 +4,7 @@ import {
   type RawInboundRow,
 } from '@/lib/xray/inbound-form-adapter';
 import { createDefaultInboundSettings } from '@/lib/xray/inbound-defaults';
+import { canEnableTlsFlow } from '@/lib/xray/protocol-capabilities';
 import {
   DEFAULT_REALITY_HOST,
   DEFAULT_REALITY_TARGET,
@@ -215,6 +216,35 @@ export type InboundWireBuildResult =
     };
 
 const LEGACY_DEFAULT_OCSP_STAPLING = 3600;
+const HOSTNAME_ONLY_RE =
+  /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$/;
+
+export function extractRealityTargetHost(target: string): string {
+  const trimmed = target.trim();
+  if (!trimmed || trimmed.startsWith('[')) return '';
+  const idx = trimmed.lastIndexOf(':');
+  const candidate = (idx > 0 ? trimmed.slice(0, idx) : trimmed).trim();
+  if (!candidate || candidate.startsWith('*.') || /^\d+\.\d+\.\d+\.\d+$/.test(candidate)) {
+    return '';
+  }
+  return HOSTNAME_ONLY_RE.test(candidate) ? candidate : '';
+}
+
+export function mergeRealityTargetServerNames(
+  target: string,
+  rawNames: ReadonlyArray<string>,
+): string[] {
+  const cleaned = rawNames.map((s) => s.trim()).filter(Boolean);
+  const targetHost = extractRealityTargetHost(target);
+  if (!targetHost) {
+    return cleaned;
+  }
+  const exists = cleaned.some((n) => n.toLowerCase() === targetHost.toLowerCase());
+  if (exists) {
+    return cleaned;
+  }
+  return [targetHost, ...cleaned];
+}
 
 function findPrimaryFileCert(
   certs: Array<Record<string, unknown>>,
@@ -617,12 +647,14 @@ export function buildInboundWirePayload(input: InboundWireBuildInput): InboundWi
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const effectiveTarget = input.realityTarget.trim() || DEFAULT_REALITY_TARGET;
+    const mergedNames = mergeRealityTargetServerNames(effectiveTarget, names);
     const nextReality: Record<string, unknown> = {
       show: typeof prevReality.show === 'boolean' ? prevReality.show : false,
       xver: typeof prevReality.xver === 'number' ? prevReality.xver : 0,
       ...prevReality,
-      target: input.realityTarget.trim() || DEFAULT_REALITY_TARGET,
-      serverNames: names.length > 0 ? names : [DEFAULT_REALITY_HOST],
+      target: effectiveTarget,
+      serverNames: mergedNames.length > 0 ? mergedNames : [DEFAULT_REALITY_HOST],
       privateKey: input.realityPrivateKey.trim(),
       minClientVer: typeof prevReality.minClientVer === 'string' ? prevReality.minClientVer : '',
       maxClientVer: typeof prevReality.maxClientVer === 'string' ? prevReality.maxClientVer : '',
@@ -683,6 +715,22 @@ export function buildInboundWirePayload(input: InboundWireBuildInput): InboundWi
         verifyPeerCertByName: input.tlsVerifyCertByName.trim(),
       },
     };
+  }
+
+  if (
+    input.protocol === 'vless' &&
+    Array.isArray(nextSettings.clients) &&
+    !canEnableTlsFlow({
+      protocol: input.protocol,
+      settings: nextSettings as { encryption?: string; decryption?: string },
+      streamSettings: streamSeed as { network?: string; security?: string },
+    })
+  ) {
+    nextSettings.clients = (nextSettings.clients as Array<Record<string, unknown>>).map((c) => {
+      if (!c || typeof c !== 'object') return c;
+      if (!c.flow) return c;
+      return { ...c, flow: '' };
+    });
   }
 
   const finalForm = rawInboundToFormValues({

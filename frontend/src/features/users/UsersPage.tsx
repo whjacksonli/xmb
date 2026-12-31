@@ -152,9 +152,12 @@ export default function UsersPage() {
   const handleSave = async (input: UserSaveInput): Promise<UserSaveResult> => {
     const targetEmail = String(input.clientPayload.email || input.originalEmail);
     if (!input.isEdit) {
+      const hasCreateFlows =
+        input.createInboundFlows && Object.keys(input.createInboundFlows).length > 0;
       const msg = await create({
         client: input.clientPayload,
         inboundIds: input.inboundIds,
+        ...(hasCreateFlows ? { inboundFlows: input.createInboundFlows } : {}),
       });
       if (!isMutationOk(msg)) return { ok: false };
       if (input.externalLinks.length > 0) {
@@ -175,11 +178,18 @@ export default function UsersPage() {
             comment: typeof input.clientPayload.comment === 'string' ? input.clientPayload.comment : '',
             enable: typeof input.clientPayload.enable === 'boolean' ? input.clientPayload.enable : true,
           };
+          const fallbackFlows: Record<string, string> = {};
+          if (input.resolvedInboundFlows) {
+            for (const [k, v] of Object.entries(input.resolvedInboundFlows)) {
+              fallbackFlows[k] = v;
+            }
+          }
           setDrawerMode('edit');
           setEditingClient(createdRecord);
           setHydratedClient({
             client: createdRecord,
             inboundIds: input.inboundIds,
+            ...(Object.keys(fallbackFlows).length > 0 ? { inboundFlows: fallbackFlows } : {}),
             externalLinks: [],
           });
           return { ok: false, currentEmail: targetEmail };
@@ -203,7 +213,10 @@ export default function UsersPage() {
         result.currentEmail = activeEmail;
       }
       if (input.attachIds.length > 0) {
-        const attMsg = await attach(activeEmail, input.attachIds, { skipInvalidate: true });
+        const attMsg = await attach(activeEmail, input.attachIds, {
+          inboundFlows: input.attachInboundFlows,
+          skipInvalidate: true,
+        });
         if (!isMutationOk(attMsg)) return result;
         mutatedAny = true;
         result.attachedIds = input.attachIds;

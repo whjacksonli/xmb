@@ -339,6 +339,7 @@ export interface Forward {
   up: number;
   updatedAt: number;
   upstreamBrokenReason?: string;
+  xhttpSubConfig?: ForwardXhttpSubConfig | null;
 }
 
 export interface ForwardBulkInput {
@@ -378,6 +379,7 @@ export interface ForwardFormInput {
   targetInboundId?: number | null;
   targetPort: number;
   totalBytes: number;
+  xhttpSubConfig?: ForwardXhttpSubConfig | null;
 }
 
 export interface ForwardProbeSample {
@@ -399,6 +401,35 @@ export interface ForwardShareLink {
   clientId: number;
   link: string;
   remark: string;
+}
+
+export interface ForwardXhttpSubConfig {
+  downlinkAddress: string;
+  downlinkAlpn?: string;
+  downlinkFingerprint?: string;
+  downlinkHost?: string;
+  downlinkPath?: string;
+  downlinkPort: number;
+  downlinkPublicKey?: string;
+  downlinkSecurity: string;
+  downlinkShortId?: string;
+  downlinkSni?: string;
+  downlinkSpiderX?: string;
+  downlinkXPaddingBytes?: string;
+  enabled: boolean;
+  uplinkAddress?: string;
+  uplinkAlpn?: string;
+  uplinkFingerprint?: string;
+  uplinkHost?: string;
+  uplinkMode?: string;
+  uplinkPath?: string;
+  uplinkPort?: number;
+  uplinkPublicKey?: string;
+  uplinkSecurity?: string;
+  uplinkShortId?: string;
+  uplinkSni?: string;
+  uplinkSpiderX?: string;
+  uplinkXPaddingBytes?: string;
 }
 
 export interface HistoryOfSeeders {

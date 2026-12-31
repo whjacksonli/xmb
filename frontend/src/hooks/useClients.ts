@@ -327,8 +327,23 @@ export function useClients() {
   });
 
   const attachMut = useMutation({
-    mutationFn: ({ email, inboundIds }: { email: string; inboundIds: number[]; skipInvalidate?: boolean }) =>
-      HttpUtil.post(`/panel/api/clients/${encodeURIComponent(email)}/attach`, { inboundIds }, { ...JSON_HEADERS, silentSuccess: true }),
+    mutationFn: ({
+      email,
+      inboundIds,
+      inboundFlows,
+    }: {
+      email: string;
+      inboundIds: number[];
+      inboundFlows?: Record<number, string>;
+      skipInvalidate?: boolean;
+    }) =>
+      HttpUtil.post(
+        `/panel/api/clients/${encodeURIComponent(email)}/attach`,
+        inboundFlows && Object.keys(inboundFlows).length > 0
+          ? { inboundIds, inboundFlows }
+          : { inboundIds },
+        { ...JSON_HEADERS, silentSuccess: true },
+      ),
     onSuccess: (msg, vars) => { if (msg?.success && !vars.skipInvalidate) invalidateAll(); },
   });
 
@@ -425,10 +440,22 @@ export function useClients() {
     if (!Array.isArray(emails) || emails.length === 0) return Promise.resolve(null as unknown as Msg<BulkSetEnableResult>);
     return bulkSetEnableMut.mutateAsync({ emails, enable: false });
   }, [bulkSetEnableMut]);
-  const attach = useCallback((email: string, inboundIds: number[], opts?: { skipInvalidate?: boolean }) => {
-    if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
-    return attachMut.mutateAsync({ email, inboundIds, skipInvalidate: opts?.skipInvalidate });
-  }, [attachMut]);
+  const attach = useCallback(
+    (
+      email: string,
+      inboundIds: number[],
+      opts?: { inboundFlows?: Record<number, string>; skipInvalidate?: boolean },
+    ) => {
+      if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
+      return attachMut.mutateAsync({
+        email,
+        inboundIds,
+        inboundFlows: opts?.inboundFlows,
+        skipInvalidate: opts?.skipInvalidate,
+      });
+    },
+    [attachMut],
+  );
   const setExternalLinks = useCallback((email: string, externalLinks: ExternalLinkInput[], opts?: { skipInvalidate?: boolean }) => {
     if (!email) return Promise.resolve(null as unknown as Msg<unknown>);
     return setExternalLinksMut.mutateAsync({ email, externalLinks, skipInvalidate: opts?.skipInvalidate });

@@ -41,6 +41,40 @@ function xhttpHostFallback(xhttp: XHttpStreamSettings | undefined): string {
 // scStreamUpServerSecs, serverMaxHeaderBytes) are excluded — the client
 // reading the share link wouldn't honor them. Mirrors the legacy
 // Inbound.buildXhttpExtra exactly so the shadow link snapshots line up.
+function normalizeShareDownloadSettings(
+  rawDl: Record<string, unknown>,
+  parentPadding: string | undefined,
+): Record<string, unknown> {
+  const dl: Record<string, unknown> = { ...rawDl };
+  if (dl.xhttpSettings && typeof dl.xhttpSettings === 'object' && !Array.isArray(dl.xhttpSettings)) {
+    const xh = { ...(dl.xhttpSettings as Record<string, unknown>) };
+    if (
+      (typeof xh.xPaddingBytes !== 'string' || xh.xPaddingBytes.length === 0) &&
+      typeof parentPadding === 'string' &&
+      parentPadding.length > 0
+    ) {
+      xh.xPaddingBytes = parentPadding;
+    }
+    dl.xhttpSettings = xh;
+  }
+  if (
+    dl.realitySettings &&
+    typeof dl.realitySettings === 'object' &&
+    !Array.isArray(dl.realitySettings)
+  ) {
+    const rl = { ...(dl.realitySettings as Record<string, unknown>) };
+    const pub =
+      (typeof rl.publicKey === 'string' && rl.publicKey) ||
+      (typeof rl.password === 'string' && rl.password) ||
+      '';
+    if (pub) {
+      rl.publicKey = pub;
+    }
+    dl.realitySettings = rl;
+  }
+  return dl;
+}
+
 function buildXhttpExtra(xhttp: XHttpStreamSettings | undefined): Record<string, unknown> | null {
   if (!xhttp) return null;
   const extra: Record<string, unknown> = {};
@@ -86,7 +120,10 @@ function buildXhttpExtra(xhttp: XHttpStreamSettings | undefined): Record<string,
     extra.xmux = resolveXmuxExclusivity(xhttp.xmux);
   }
   if (xhttp.downloadSettings && Object.keys(xhttp.downloadSettings).length > 0) {
-    extra.downloadSettings = xhttp.downloadSettings;
+    extra.downloadSettings = normalizeShareDownloadSettings(
+      xhttp.downloadSettings,
+      typeof xhttp.xPaddingBytes === 'string' ? xhttp.xPaddingBytes : undefined,
+    );
   }
   if (xhttp.noGRPCHeader) extra.noGRPCHeader = true;
   if (xhttp.uplinkChunkSize && xhttp.uplinkChunkSize !== '0') {

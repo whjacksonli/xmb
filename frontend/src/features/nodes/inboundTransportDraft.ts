@@ -310,6 +310,7 @@ export interface XhttpDownloadDraft {
   port: string;
   path: string;
   host: string;
+  xPaddingBytes: string;
   security: XhttpDownloadSecurity;
   tlsServerName: string;
   tlsFingerprint: TlsFingerprint;
@@ -360,6 +361,7 @@ export function createDefaultXhttpDraft(randomPath = '/'): XhttpTransportDraft {
       port: '443',
       path: randomPath,
       host: '',
+      xPaddingBytes: '',
       security: 'reality',
       tlsServerName: '',
       tlsFingerprint: 'chrome',
@@ -460,6 +462,7 @@ export function parseXhttpTransportDraft(stream: Record<string, unknown>): Xhttp
       port: asStr(dlRaw.port, '443'),
       path: typeof dlXh.path === 'string' && dlXh.path ? dlXh.path : path,
       host: asStr(dlXh.host),
+      xPaddingBytes: asStr(dlXh.xPaddingBytes),
       security: dlEnabled ? dlSec : 'reality',
       tlsServerName: asStr(dlTls.serverName),
       tlsFingerprint: coerceTlsFingerprint(dlTls.fingerprint),
@@ -537,6 +540,7 @@ export function deriveXhttpDownloadFromInbound(
     port: port && port > 0 ? String(port) : '443',
     path: typeof xh.path === 'string' && xh.path ? xh.path : '/',
     host: asStr(xh.host),
+    xPaddingBytes: asStr(xh.xPaddingBytes),
     security,
     tlsServerName: asStr(tls.serverName),
     tlsFingerprint: coerceTlsFingerprint(tlsSub.fingerprint ?? tls.fingerprint),
@@ -626,9 +630,12 @@ export function applyXhttpTransportDraft(
 
   if (draft.download.enabled && draft.mode !== 'stream-one') {
     const dlPort = Math.trunc(Number(draft.download.port) || 443);
+    const dlPadding =
+      (draft.download.xPaddingBytes ?? '').trim() || draft.xPaddingBytes.trim();
     const dlXh: Record<string, unknown> = {
       path: draft.download.path.trim() || nextXh.path,
       host: draft.download.host.trim(),
+      ...(dlPadding ? { xPaddingBytes: dlPadding } : {}),
     };
     const dlObj: Record<string, unknown> = {
       network: 'xhttp',
@@ -653,10 +660,12 @@ export function applyXhttpTransportDraft(
       }
       dlObj.tlsSettings = tlsObj;
     } else if (draft.download.security === 'reality') {
+      const cleanPub = draft.download.realityPublicKey.trim();
       const rlObj: Record<string, unknown> = {
         serverName: draft.download.realityServerName.trim(),
         fingerprint: draft.download.realityFingerprint || 'chrome',
-        password: draft.download.realityPublicKey.trim(),
+        publicKey: cleanPub,
+        password: cleanPub,
         shortId: draft.download.realityShortId.trim(),
         spiderX: draft.download.realitySpiderX.trim() || '/',
       };

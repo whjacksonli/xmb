@@ -36,6 +36,7 @@ func run(root, outDir string) error {
 				"NodeXraySetting",
 				"FirewallRule",
 				"Forward",
+				"ForwardXhttpSubConfig",
 				"ForwardProbeSample",
 				"ClientReverse",
 				"Client",

@@ -23,6 +23,15 @@ import {
   type ExternalProxyFormMode,
   type ExternalProxyFormState,
 } from '@/lib/xray/external-target-uri';
+import {
+  ForwardXhttpSubSection,
+  createDefaultForwardXhttpSubDraft,
+  deriveForwardXhttpDraftFromInboundStream,
+  parseForwardXhttpSubDraft,
+  serializeForwardXhttpSubDraft,
+  validateForwardXhttpSubDraft,
+  type ForwardXhttpSubDraft,
+} from './ForwardXhttpSubSection';
 
 const GB_BYTES = 1073741824;
 
@@ -126,6 +135,10 @@ export function ForwardFormDrawer({
   const [expiryInput, setExpiryInput] = useState<string>('');
   const [enable, setEnable] = useState<boolean>(true);
   const [forceDirectSub, setForceDirectSub] = useState<boolean>(false);
+  const [xhttpSubDraft, setXhttpSubDraft] = useState<ForwardXhttpSubDraft>(() =>
+    createDefaultForwardXhttpSubDraft(),
+  );
+  const [xhttpAutoFillLoading, setXhttpAutoFillLoading] = useState<boolean>(false);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const initializedSessionRef = useRef<string | null>(null);
 
@@ -243,6 +256,7 @@ export function ForwardFormDrawer({
         );
         setEnable(editingForward.enable);
         setForceDirectSub(Boolean(editingForward.forceDirectSub));
+        setXhttpSubDraft(parseForwardXhttpSubDraft(editingForward.xhttpSubConfig));
         return;
       }
 
@@ -315,6 +329,7 @@ export function ForwardFormDrawer({
       setExpiryInput('');
       setEnable(true);
       setForceDirectSub(false);
+      setXhttpSubDraft(createDefaultForwardXhttpSubDraft());
       return;
     }
 
@@ -417,6 +432,115 @@ export function ForwardFormDrawer({
   const selectedRelayNode = relayNodeId > 0 ? nodesById.get(relayNodeId) : undefined;
   const isExternalRelay = selectedRelayNode?.mode === 'external';
 
+  const resolvedTerminalInbound = useMemo((): InboundOption | undefined => {
+    if (targetMode === 'inbound' && targetInboundId > 0) {
+      return inboundById.get(targetInboundId);
+    }
+    if (targetMode === 'forward' && targetForwardId > 0) {
+      const visited = new Set<number>();
+      let curr = forwardById.get(targetForwardId);
+      for (let depth = 0; depth < 16 && curr; depth += 1) {
+        if (visited.has(curr.id)) break;
+        visited.add(curr.id);
+        if (curr.targetInboundId && curr.targetInboundId > 0) {
+          return inboundById.get(curr.targetInboundId);
+        }
+        if (curr.targetForwardId && curr.targetForwardId > 0) {
+          curr = forwardById.get(curr.targetForwardId);
+          continue;
+        }
+        break;
+      }
+    }
+    return undefined;
+  }, [targetMode, targetInboundId, targetForwardId, inboundById, forwardById]);
+
+  const showXhttpSubSection = useMemo(() => {
+    if (xhttpSubDraft.enabled) return true;
+    if (targetMode === 'inbound' || targetMode === 'forward') {
+      if (!resolvedTerminalInbound) {
+        return targetMode === 'forward' && targetForwardId > 0;
+      }
+      const proto = (resolvedTerminalInbound.protocol || '').toLowerCase();
+      if (proto !== 'vless' && proto !== 'trojan' && proto !== 'vmess') return false;
+      const net = (resolvedTerminalInbound.network || '').toLowerCase();
+      return !net || net === 'xhttp';
+    }
+    return extProxy.mode === 'vless' || extProxy.mode === 'raw';
+  }, [xhttpSubDraft.enabled, targetMode, resolvedTerminalInbound, targetForwardId, extProxy.mode]);
+
+  const canAutoFillXhttp = useMemo(() => {
+    if (targetMode === 'inbound' || targetMode === 'forward') {
+      return Boolean(resolvedTerminalInbound && resolvedTerminalInbound.id > 0);
+    }
+    return Boolean(targetHost.trim());
+  }, [targetMode, resolvedTerminalInbound, targetHost]);
+
+  const handleAutoFillXhttpFromTarget = async () => {
+    if (targetMode === 'custom') {
+      const dlSec =
+        extProxy.security === 'tls' || extProxy.security === 'none'
+          ? extProxy.security
+          : 'reality';
+      setXhttpSubDraft((prev) => ({
+        ...prev,
+        enabled: true,
+        downlinkAddress: targetHost.trim() || prev.downlinkAddress,
+        downlinkPort: targetPortText.trim() || prev.downlinkPort || '443',
+        downlinkPath: extProxy.transportPath.trim() || prev.downlinkPath || '/',
+        downlinkHost: extProxy.transportHost.trim() || prev.downlinkHost,
+        downlinkSecurity: dlSec,
+        downlinkSni: extProxy.sni.trim() || prev.downlinkSni,
+        downlinkFingerprint: extProxy.fingerprint.trim() || 'chrome',
+        downlinkAlpn: extProxy.alpn.trim() || 'h2,http/1.1',
+        downlinkPublicKey: extProxy.realityPublicKey.trim() || prev.downlinkPublicKey,
+        downlinkShortId: extProxy.realityShortId.trim() || prev.downlinkShortId,
+      }));
+      return;
+    }
+
+    const termIb = resolvedTerminalInbound;
+    if (!termIb) return;
+    const nid = termIb.nodeId && termIb.nodeId > 0 ? termIb.nodeId : localNodeId;
+    const landingNode = nodesById.get(nid);
+    const directHost =
+      (termIb.shareAddrStrategy === 'custom' && termIb.shareAddr) ||
+      termIb.nodeAddress ||
+      landingNode?.publicHost ||
+      landingNode?.address ||
+      landingNode?.remoteIp ||
+      '';
+    const directPort = termIb.port && termIb.port > 0 ? termIb.port : 443;
+
+    setXhttpAutoFillLoading(true);
+    try {
+      const msg = await HttpUtil.get<{ streamSettings?: unknown; port?: number }>(
+        `/panel/api/inbounds/get/${termIb.id}`,
+        undefined,
+        { silent: true },
+      );
+      if (msg?.success && msg.obj) {
+        setXhttpSubDraft((prev) =>
+          deriveForwardXhttpDraftFromInboundStream(
+            prev,
+            msg.obj?.streamSettings,
+            directHost,
+            msg.obj?.port || directPort,
+          ),
+        );
+      } else {
+        setXhttpSubDraft((prev) => ({
+          ...prev,
+          enabled: true,
+          downlinkAddress: directHost || prev.downlinkAddress,
+          downlinkPort: String(directPort),
+        }));
+      }
+    } finally {
+      setXhttpAutoFillLoading(false);
+    }
+  };
+
   const handleImportExternalUri = (rawText: string) => {
     const clean = rawText.trim();
     if (!clean) {
@@ -496,6 +620,16 @@ export function ForwardFormDrawer({
       if (String(effPort) !== targetPortText) setTargetPortText(String(effPort));
     }
 
+    const xhttpValidationErr = validateForwardXhttpSubDraft(xhttpSubDraft);
+    if (xhttpValidationErr) {
+      getMessage().error(xhttpValidationErr);
+      return;
+    }
+    const serializedXhttpSub = serializeForwardXhttpSubDraft(
+      xhttpSubDraft,
+      Boolean(editingForward?.xhttpSubConfig?.enabled),
+    );
+
     const gbVal = isExternalRelay ? 0 : Number(quotaGBText || '0');
     const totalBytes = gbVal > 0 ? Math.round(gbVal * GB_BYTES) : 0;
     const expiryTime = isExternalRelay || !expiryInput ? 0 : dayjs(expiryInput).valueOf();
@@ -518,6 +652,7 @@ export function ForwardFormDrawer({
       targetPort: targetMode === 'custom' ? Number(targetPortText) : 0,
       targetHostCustom: targetMode === 'custom' ? false : hasCustomNextHost,
       externalLink: targetMode === 'custom' ? resolvedExternalLink : '',
+      ...(serializedXhttpSub !== undefined ? { xhttpSubConfig: serializedXhttpSub } : {}),
       subRemark: subRemark.trim(),
       remark: remark.trim(),
       clientId: clientId > 0 ? clientId : null,
@@ -1160,6 +1295,25 @@ export function ForwardFormDrawer({
             </div>
           ) : null}
         </div>
+
+        {showXhttpSubSection ? (
+          <ForwardXhttpSubSection
+            draft={xhttpSubDraft}
+            onChange={setXhttpSubDraft}
+            onAutoFillFromTarget={() => {
+              void handleAutoFillXhttpFromTarget();
+            }}
+            autoFillLoading={xhttpAutoFillLoading}
+            canAutoFillFromTarget={canAutoFillXhttp}
+            relayHostHint={
+              selectedRelayNode?.publicHost ||
+              selectedRelayNode?.address ||
+              selectedRelayNode?.remoteIp ||
+              ''
+            }
+            relayPortHint={listenPortText.trim()}
+          />
+        ) : null}
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">

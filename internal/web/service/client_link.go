@@ -14,6 +14,18 @@ func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.
 		tx = database.GetDB()
 	}
 
+	var ibMeta struct {
+		Id             int    `gorm:"column:id"`
+		Protocol       string `gorm:"column:protocol"`
+		StreamSettings string `gorm:"column:stream_settings"`
+		Settings       string `gorm:"column:settings"`
+	}
+	_ = tx.Table("inbounds").
+		Select("id, protocol, stream_settings, settings").
+		Where("id = ?", inboundId).
+		Scan(&ibMeta).Error
+	inboundFlowCapable := ibMeta.Id > 0 && inboundCanEnableTlsFlow(ibMeta.Protocol, ibMeta.StreamSettings, ibMeta.Settings)
+
 	if err := tx.Where("inbound_id = ?", inboundId).Delete(&model.ClientInbound{}).Error; err != nil {
 		return err
 	}
@@ -33,6 +45,7 @@ func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.
 	}
 
 	existing := make(map[string]*model.ClientRecord, len(emails))
+	existingIDs := make([]int, 0, len(emails))
 	const selectChunk = 400
 	for start := 0; start < len(emails); start += selectChunk {
 		end := min(start+selectChunk, len(emails))
@@ -43,6 +56,21 @@ func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.
 		for i := range rows {
 			r := rows[i]
 			existing[r.Email] = &r
+			existingIDs = append(existingIDs, r.Id)
+		}
+	}
+
+	hasOtherInboundFlow := make(map[int]bool, len(existingIDs))
+	for start := 0; start < len(existingIDs); start += selectChunk {
+		end := min(start+selectChunk, len(existingIDs))
+		var otherIDs []int
+		if err := tx.Model(&model.ClientInbound{}).
+			Where("inbound_id <> ? AND client_id IN ? AND flow_override <> ?", inboundId, existingIDs[start:end], "").
+			Pluck("client_id", &otherIDs).Error; err != nil {
+			return err
+		}
+		for _, cid := range otherIDs {
+			hasOtherInboundFlow[cid] = true
 		}
 	}
 
@@ -82,7 +110,11 @@ func (s *ClientService) SyncInbound(tx *gorm.DB, inboundId int, clients []model.
 		if incoming.AdTag != "" {
 			row.AdTag = incoming.AdTag
 		}
-		row.Flow = incoming.Flow
+		if incoming.Flow != "" {
+			row.Flow = incoming.Flow
+		} else if inboundFlowCapable && !hasOtherInboundFlow[row.Id] {
+			row.Flow = ""
+		}
 		if incoming.Security != "" {
 			row.Security = incoming.Security
 		}

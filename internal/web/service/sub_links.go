@@ -36,6 +36,17 @@ type subExternalProxy struct {
 }
 
 func buildRelaySubLinkForInbound(ib *model.Inbound, client model.Client, relayHost string, relayPort int, remark string) string {
+	return buildRelaySubLinkForInboundWithXhttp(ib, client, relayHost, relayPort, remark, nil)
+}
+
+func buildRelaySubLinkForInboundWithXhttp(
+	ib *model.Inbound,
+	client model.Client,
+	relayHost string,
+	relayPort int,
+	remark string,
+	xhttpCfg *model.ForwardXhttpSubConfig,
+) string {
 	if ib == nil || relayHost == "" || relayPort < 1 || relayPort > 65535 {
 		return ""
 	}
@@ -49,7 +60,14 @@ func buildRelaySubLinkForInbound(ib *model.Inbound, client model.Client, relayHo
 	if stream == nil {
 		stream = map[string]any{}
 	}
-	return buildSingleProtocolSubLink(ib, settings, stream, client, relayHost, relayPort, "same", remark, nil)
+	model.NormalizeXhttpExtra(stream)
+	effHost := relayHost
+	effPort := relayPort
+	if xhttpCfg != nil && xhttpCfg.Enabled {
+		stream, effHost, effPort = buildForwardXhttpStreamOverride(stream, xhttpCfg, relayHost, relayPort)
+		client.Flow = ""
+	}
+	return buildSingleProtocolSubLink(ib, settings, stream, client, effHost, effPort, "same", remark, nil)
 }
 
 func buildSubLinksForInbound(ib *model.Inbound, client model.Client, remark, hostOverride, fallbackHost string) []string {
@@ -72,6 +90,7 @@ func buildSubLinksForInbound(ib *model.Inbound, client model.Client, remark, hos
 	if stream == nil {
 		stream = map[string]any{}
 	}
+	model.NormalizeXhttpExtra(stream)
 
 	externals := parseSubExternalProxies(stream["externalProxy"])
 	composeRemark := func(epRemark string) string {
@@ -802,7 +821,7 @@ func buildSubXhttpExtra(xhttp map[string]any) map[string]any {
 		extra["xmux"] = xmux
 	}
 	if dl := subMap(xhttp["downloadSettings"]); len(dl) > 0 {
-		extra["downloadSettings"] = dl
+		extra["downloadSettings"] = normalizeSubDownloadSettings(dl, xhttp)
 	}
 	if subBool(xhttp["noGRPCHeader"]) {
 		extra["noGRPCHeader"] = true

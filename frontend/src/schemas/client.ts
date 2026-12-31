@@ -97,6 +97,11 @@ export const ExternalLinkListSchema = z.array(ExternalLinkSchema).nullable().tra
 export const ClientHydrateSchema = z.object({
   client: ClientRecordSchema,
   inboundIds: nullableNumberArray,
+  inboundFlows: z
+    .record(z.string(), z.string())
+    .nullable()
+    .transform((v) => v ?? undefined)
+    .optional(),
   externalLinks: ExternalLinkListSchema.optional(),
 });
 

@@ -58,6 +58,16 @@ func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, 
 		records = append(records, rec)
 	}
 
+	intendedByID := make(map[int]string, len(records))
+	for _, rec := range records {
+		flow, err := s.IntendedFlow(nil, rec)
+		if err != nil {
+			recordErr("%s: %v", rec.Email, err)
+			continue
+		}
+		intendedByID[rec.Id] = flow
+	}
+
 	emailSubIDs, sidErr := inboundSvc.getAllEmailSubIDs()
 	if sidErr != nil {
 		emailSubIDs = nil
@@ -88,6 +98,7 @@ func (s *ClientService) BulkAttach(inboundSvc *InboundService, emails []string, 
 				continue
 			}
 			client := *rec.ToClient()
+			client.Flow = intendedByID[rec.Id]
 			client.UpdatedAt = time.Now().UnixMilli()
 			if err := s.fillProtocolDefaults(&client, inbound); err != nil {
 				recordErr("%s -> inbound %d: %v", rec.Email, ibId, err)
@@ -1150,8 +1161,9 @@ func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []Client
 	}
 
 	type prepared struct {
-		client     model.Client
-		inboundIds []int
+		client       model.Client
+		inboundIds   []int
+		inboundFlows map[int]string
 	}
 	prep := make([]prepared, 0, len(payloads))
 	emails := make([]string, 0, len(payloads))
@@ -1171,6 +1183,10 @@ func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []Client
 			continue
 		}
 		if verr := validateClientSubID(client.SubID); verr != nil {
+			skip(email, verr.Error())
+			continue
+		}
+		if verr := validateInboundFlowOverrides(payloads[i].InboundFlows); verr != nil {
 			skip(email, verr.Error())
 			continue
 		}
@@ -1201,7 +1217,7 @@ func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []Client
 		seenEmail[le] = struct{}{}
 		seenSubID[client.SubID] = le
 
-		prep = append(prep, prepared{client: client, inboundIds: payloads[i].InboundIds})
+		prep = append(prep, prepared{client: client, inboundIds: payloads[i].InboundIds, inboundFlows: payloads[i].InboundFlows})
 		emails = append(emails, email)
 		subIDs = append(subIDs, client.SubID)
 	}
@@ -1305,7 +1321,7 @@ func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []Client
 			if _, seen := byInbound[ibId]; !seen {
 				inboundOrder = append(inboundOrder, ibId)
 			}
-			byInbound[ibId] = append(byInbound[ibId], clientWithInboundFlow(prep[idx].client, ib))
+			byInbound[ibId] = append(byInbound[ibId], clientForInboundWithOverrides(prep[idx].client, ib, prep[idx].inboundFlows))
 			idxByInbound[ibId] = append(idxByInbound[ibId], idx)
 		}
 	}
@@ -1334,6 +1350,11 @@ func (s *ClientService) BulkCreate(inboundSvc *InboundService, payloads []Client
 		if failed[idx] {
 			skip(prep[idx].client.Email, reason[idx])
 		} else {
+			if requestedFlow := strings.TrimSpace(prep[idx].client.Flow); requestedFlow != "" {
+				_ = db.Model(&model.ClientRecord{}).
+					Where("email = ? AND flow = ?", prep[idx].client.Email, "").
+					UpdateColumn("flow", requestedFlow).Error
+			}
 			result.Created++
 		}
 	}

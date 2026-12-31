@@ -21,6 +21,7 @@ import {
   createNewInboundDraft,
   deriveChildFallbackDefaults,
   EMPTY_LIMIT_FALLBACK,
+  extractRealityTargetHost,
   matchesVlessAuthBlock,
   parseEditingInboundDraft,
   parseJsonRecord,
@@ -826,6 +827,42 @@ export function NodeInboundDrawer({
             onHysteriaDraftChange={setHysteriaDraft}
             siblingXhttpInbounds={siblingXhttpInbounds}
             nodeAddressHint={nodeAddress}
+            onFillCurrentInboundDownload={() => {
+              const firstSni =
+                realityServerNames
+                  .split(',')
+                  .map((s) => s.trim())
+                  .find(Boolean) || extractRealityTargetHost(realityTarget);
+              const firstSid =
+                realityShortIds
+                  .split(',')
+                  .map((s) => s.trim())
+                  .find(Boolean) || '';
+              const dlSec =
+                security === 'tls' || security === 'reality' ? security : 'none';
+              const directAddr =
+                (shareAddrStrategy === 'custom' && shareAddr.trim()) ||
+                nodeAddress.trim();
+              setXhttpDraft((prev) => ({
+                ...prev,
+                download: {
+                  ...prev.download,
+                  enabled: true,
+                  address: directAddr || prev.download.address,
+                  port: port.trim() || '443',
+                  path: prev.path.trim() || '/',
+                  host: prev.host.trim(),
+                  xPaddingBytes: prev.xPaddingBytes.trim(),
+                  security: dlSec,
+                  tlsServerName: tlsServerName.trim(),
+                  tlsFingerprint: tlsFingerprint || 'chrome',
+                  realityPublicKey: realityPublicKey.trim(),
+                  realityServerName: firstSni,
+                  realityShortId: firstSid,
+                  realityFingerprint: realityFingerprint || 'chrome',
+                },
+              }));
+            }}
           />
         ) : null}
 

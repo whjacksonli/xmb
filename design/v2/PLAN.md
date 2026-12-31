@@ -301,3 +301,29 @@ flowchart LR
 - **Xray 版本切换（2.1.1-1）**：忽略版本号开头的 `v`，当前与目标版本相同时禁用升级并阻止重复请求。仅在当前版本为最新时提示「已是最新版本」，保留切换其他版本的能力。
 - **TLS 证书（2.1.1-3）**：入站表单使用文件证书时，OCSP Stapling 默认关闭，保留证书热重载。编辑时处理旧表单自动写入的 3600 秒默认值，保留其他显式设置。
 - **SOCKS5 出站（2.1.1-4）**：兼容旧版单服务器、单账号配置，按扁平格式读写、预检和下发，升级前保证节点使用兼容配置。保留出站标签、分流规则和认证信息，无法无损转换时明确提示。升级预检失败时显示出站标签及原因，隐藏凭据。
+
+### 已确认（2026-12-30 v2.1.2 测试补充：多传输共存下的按入站 VLESS Flow 流控适配与覆盖）
+- ✅ **用户表单流控策略升级为按入站自动适配 + 按挂载入站独立切换（2.1.2-1）**：
+  - 去除原「`xtls-rprx-vision（TCP+REALITY/TLS 推荐）` / `无流控（XHTTP / WS / gRPC）`」二选一互斥误导，提供三档流控预设：
+    1. `自动适配（推荐：TCP 启用 Vision，XHTTP / WS / gRPC 无流控）`（新建用户默认）：对支持流控的 `TCP` 入站（`TCP + REALITY/TLS` 或 `TCP + vlessenc`）自动启用 `xtls-rprx-vision`，对 `XHTTP`（含 `XHTTP + vlessenc`）、`WS`、`gRPC`、`HTTPUpgrade` 等非 TCP 入站默认不启用流控。
+    2. `全部支持流控入站启用 Vision（含 VLESS 加密 XHTTP）`：对所有 `tlsFlowCapable` 入站（含开启 `vlessenc` 的 `XHTTP`）启用 `xtls-rprx-vision`，普通无加密 `XHTTP / WS / gRPC` 仍自动无流控。
+    3. `全部无流控（所有入站关闭 Vision）`：所有入站均不启用流控。
+    - 当各入站通过独立切换形成混合组合时显示 `按入站独立设置（自定义）`。
+  - 在「挂载节点入站」卡片展示传输协议标签（如 `VLESS·TCP :443`、`VLESS·XHTTP :14444`），已勾选的支持流控入站（`tlsFlowCapable`）可直接点击卡片上的 `Vision / 无流控` 胶囊按入站独立开关；不支持流控的 VLESS 入站显示静态 `无流控` 标识。
+- ✅ **后端按入站 `inboundFlows` 精确读写与默认流控意图保留**：
+  - `GET /panel/api/clients/get` 同步返回 `inboundFlows`（`map[int]string`，对应 `client_inbounds.flow_override`）；当用户尚未挂载任何支持流控的入站（空挂载或仅挂载普通 XHTTP / SS / Hy2 等无流控入站）时回退读取持久化的 `clients.flow` 默认流控意图，避免回显掉回「无流控」。
+  - `ClientCreatePayload`（`POST /panel/api/clients/add`、`bulkCreate`）、`POST /panel/api/clients/update`（`UpdateByEmailJSON`）与 `POST /panel/api/clients/:email/attach` 均支持可选 `inboundFlows`（`map[int]string`），每个入站写入前统一经 `clientWithInboundFlow` 按入站能力门控；未传 `inboundFlows` 的调用保持原行为完全向后兼容。
+  - `SyncInbound` 在无流控入站同步或兄弟入站仍持有非空流控时不覆盖 `clients.flow` 的默认流控意图；`ClientService.Create` 在仅挂载无流控入站或按入站覆盖时保留用户默认 `clients.flow`；`Attach` 与 `BulkAttach` 在无显式 `inboundFlows` 时优先读取现有支持流控入站的有效流控决策，若尚未挂载支持流控的入站则回退使用 `clients.flow`。
+  - `InboundService.UpdateInbound` 仅在入站由「不支持流控」切换为「支持流控」时自动恢复兄弟入站的 Vision 流控，不覆盖原本已支持流控入站上的显式空流控。
+
+### 已确认（2026-12-31 v2.1.2 测试补充：XHTTP 转发与入站上下行分离订阅、流控清理与 REALITY SNI 一致性）
+- ✅ **转发规则支持 XHTTP 上下行分离（前后端 XHTTP 与 REALITY/TLS 参数自定义）并标准化 `extra.downloadSettings` 导出（2.1.2-2）**：
+  - `forwards` 表新增文本列 `xhttp_sub_config`（JSON 序列化 `ForwardXhttpSubConfig`，仅作用于订阅与分享链接导出，不改变中转节点 `tunnel` Xray 运行时配置，修改时零节点重启）；支持单跳入站转发、多跳链路（优先链首配置，未配时沿链路继承下游配置）及外部 `vless://` XHTTP 转发。
+  - 转发表单新增「XHTTP 上下行分离（自定义前后端订阅参数）」开关与「从目标入站一键带入直连下行参数」快捷填充，同时允许管理员自由填写/覆盖：
+    - **前端（上行链路）**：上行连接地址与端口（留空用本中转入口）、XHTTP 参数（`mode`、`path`、`host`、`xPaddingBytes`）及外层安全参数（继承目标入站 / `reality` / `tls` / `none` 及对应 `sni`、`publicKey`、`shortId`、`fingerprint`、`alpn`、`spiderX`）。
+    - **后端（下行链路 `downloadSettings`）**：下行直连地址与端口、XHTTP 参数（`path`、`host`、`xPaddingBytes`）及安全参数（`reality` / `tls` / `none` 及对应 `serverName`、`publicKey`、`shortId`、`fingerprint`、`alpn`、`spiderX`）。
+  - 同时增强 XHTTP 入站自身的独立下载通道表单与订阅序列化：新增「一键带入当前入站直连参数」按钮与下行 `xPaddingBytes` 输入；前后端导出 `extra.downloadSettings` 时统一确保 `realitySettings` 输出标准 `"publicKey"` 字段（兼容 Shadowrocket、v2rayN 与 Xray-core 26.x），并在下行 `xhttpSettings` 中同步输出 `xPaddingBytes`。
+- ✅ **入站切换为 XHTTP 等无流控传输时彻底清空残留 `clients[].flow`（2.1.2-3）**：
+  - 前端入站抽屉构建载荷、后端入站新增/更新及数据库启动迁移均对不支持 TLS Flow 的 VLESS 入站（如未启用 `vlessenc` 的 `XHTTP / WS / gRPC / HTTPUpgrade`）自动清空 `settings.clients[].flow` 与对应 `client_inbounds.flow_override`（同时保留 `clients.flow` 全局默认流控偏好不被清空），消除 Xray 26.x 因残留 `xtls-rprx-vision` 产生的客户端/服务端双向拒绝死锁。
+- ✅ **REALITY 探测与入站保存确保 `target` 主机名包含于 `serverNames`（2.1.2-4）**：
+  - `realityscan` 在目标域名通过证书校验（如 `www.amazon.com` 命中通配符 SAN `*.amazon.com`）时，自动将该域名置于返回 `serverNames` 首项；前端入站表单在选用探测结果与保存 REALITY 配置时同样保证 `target` 域名自动并入 `serverNames`，避免客户端填写 `target` 同名 SNI 时不命中 `serverNames` 触发静默回落。

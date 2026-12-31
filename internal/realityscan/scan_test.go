@@ -65,6 +65,24 @@ func TestFilterUsableSANsAndSplitTarget(t *testing.T) {
 	}
 }
 
+func TestEnsureTargetHostInSANs(t *testing.T) {
+	filtered := FilterUsableSANs([]string{"*.amazon.com", "amazon.com", "amzn.com", "buybox.amazon.com"})
+	merged := EnsureTargetHostInSANs("www.amazon.com", filtered)
+	if len(merged) != 4 || merged[0] != "www.amazon.com" {
+		t.Fatalf("EnsureTargetHostInSANs = %v, want www.amazon.com first", merged)
+	}
+
+	dedup := EnsureTargetHostInSANs("www.cloudflare.com", []string{"cloudflare.com", "WWW.CLOUDFLARE.COM", "one.one.one.one"})
+	if len(dedup) != 3 || dedup[0] != "www.cloudflare.com" || dedup[1] != "cloudflare.com" || dedup[2] != "one.one.one.one" {
+		t.Fatalf("EnsureTargetHostInSANs dedup = %v", dedup)
+	}
+
+	ipSkipped := EnsureTargetHostInSANs("1.1.1.1", []string{"one.one.one.one"})
+	if len(ipSkipped) != 1 || ipSkipped[0] != "one.one.one.one" {
+		t.Fatalf("EnsureTargetHostInSANs IP = %v, want unchanged", ipSkipped)
+	}
+}
+
 func TestScanTargetListBlocksPrivateAddresses(t *testing.T) {
 	results, err := ScanTargetList([]string{"127.0.0.1:443", "10.0.0.1", "bad host!"}, 443, 500*time.Millisecond)
 	if err != nil {

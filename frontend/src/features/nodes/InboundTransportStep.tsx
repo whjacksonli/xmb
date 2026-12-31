@@ -139,6 +139,7 @@ export interface InboundTransportStepProps {
   onHysteriaDraftChange: (next: HysteriaTransportDraft) => void;
   siblingXhttpInbounds: SiblingXhttpCandidate[];
   nodeAddressHint?: string;
+  onFillCurrentInboundDownload?: () => void;
 }
 
 export function InboundTransportStep({
@@ -159,6 +160,7 @@ export function InboundTransportStep({
   onHysteriaDraftChange,
   siblingXhttpInbounds,
   nodeAddressHint = '',
+  onFillCurrentInboundDownload,
 }: InboundTransportStepProps) {
   const patchHy = (patch: Partial<HysteriaTransportDraft>) => {
     onHysteriaDraftChange({ ...hysteriaDraft, ...patch });
@@ -543,6 +545,22 @@ export function InboundTransportStep({
 
             {canSeparateDownload && xhttpDraft.download.enabled ? (
               <div className="space-y-3 rounded-[10px] border border-[color:var(--xmb-border-subtle)] bg-[color:var(--xmb-card)] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
+                    快捷填充下行直连参数（填入后各项仍可自由修改）
+                  </span>
+                  {onFillCurrentInboundDownload ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={onFillCurrentInboundDownload}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      一键带入本入站直连参数
+                    </Button>
+                  ) : null}
+                </div>
                 {siblingXhttpInbounds.length > 0 ? (
                   <label className="block space-y-1">
                     <span className="text-[11px] text-[color:var(--xmb-text-muted)]">
@@ -605,7 +623,7 @@ export function InboundTransportStep({
                   </label>
                 </div>
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                   <label className="block space-y-1">
                     <span className="text-xs text-[color:var(--xmb-text-muted)]">
                       下载请求路径 Path
@@ -626,6 +644,18 @@ export function InboundTransportStep({
                       value={xhttpDraft.download.host}
                       onChange={(e) => patchXhttpDownload({ host: e.target.value })}
                       placeholder="dl.example.com"
+                    />
+                  </label>
+                  <label className="block space-y-1">
+                    <span className="text-xs text-[color:var(--xmb-text-muted)]">
+                      下载 Padding（可选）
+                    </span>
+                    <Input
+                      aria-label="XHTTP 下载通道 Padding"
+                      value={xhttpDraft.download.xPaddingBytes}
+                      onChange={(e) => patchXhttpDownload({ xPaddingBytes: e.target.value })}
+                      placeholder={xhttpDraft.xPaddingBytes || '100-1000'}
+                      className="font-mono text-xs"
                     />
                   </label>
                   <label className="block space-y-1">

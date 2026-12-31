@@ -720,8 +720,10 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 		return inbound, false, common.NewError("Duplicate email:", existEmail)
 	}
 
-	// Ensure created_at and updated_at on clients in settings
 	if len(clients) > 0 {
+		stripFlows := inbound.Protocol == model.VLESS &&
+			inbound.StreamSettings != "" &&
+			!inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings)
 		var settings map[string]any
 		if err2 := json.Unmarshal([]byte(inbound.Settings), &settings); err2 == nil && settings != nil {
 			now := time.Now().Unix() * 1000
@@ -731,8 +733,12 @@ func (s *InboundService) AddInbound(inbound *model.Inbound) (*model.Inbound, boo
 					c.CreatedAt = now
 				}
 				c.UpdatedAt = now
+				if stripFlows {
+					c.Flow = ""
+				}
 				updatedClients = append(updatedClients, c)
 			}
+			clients = updatedClients
 			settings["clients"] = updatedClients
 			if bs, err3 := json.MarshalIndent(settings, "", "  "); err3 == nil {
 				inbound.Settings = string(bs)
@@ -1130,7 +1136,11 @@ func (s *InboundService) UpdateInbound(inbound *model.Inbound) (*model.Inbound, 
 					logger.Warning("Shadowsocks inbound", inbound.Id, "method change resized keys; regenerated mismatched client PSK(s)")
 				}
 
-				if inbound.Protocol == model.VLESS && inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings) && s.restoreVisionFlow(tx, clients) {
+				wasFlowCapable := oldInbound.Protocol == model.VLESS && inboundCanEnableTlsFlow(string(oldInbound.Protocol), oldInbound.StreamSettings, oldInbound.Settings)
+				nowFlowCapable := inbound.Protocol == model.VLESS && inboundCanEnableTlsFlow(string(inbound.Protocol), inbound.StreamSettings, inbound.Settings)
+				if !wasFlowCapable && nowFlowCapable && s.restoreVisionFlow(tx, clients) {
+					changed = true
+				} else if inbound.Protocol == model.VLESS && inbound.StreamSettings != "" && !nowFlowCapable && stripIneligibleClientFlows(clients) {
 					changed = true
 				}
 

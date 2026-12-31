@@ -62,3 +62,18 @@ func (s *InboundService) restoreVisionFlow(tx *gorm.DB, clients []any) bool {
 	}
 	return changed
 }
+
+func stripIneligibleClientFlows(clients []any) bool {
+	changed := false
+	for i := range clients {
+		cm, ok := clients[i].(map[string]any)
+		if !ok {
+			continue
+		}
+		if flow, _ := cm["flow"].(string); flow != "" {
+			cm["flow"] = ""
+			changed = true
+		}
+	}
+	return changed
+}

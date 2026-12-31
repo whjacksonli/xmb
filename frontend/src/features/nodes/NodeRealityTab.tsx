@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input, Textarea } from '@/components/ui/input';
 import { GlassCard, InnerTile } from '@/components/xmb/GlassCard';
+import { mergeRealityTargetServerNames } from './inboundDrawerForm';
 
 const PRESET_GLOBAL = [
   DEFAULT_REALITY_TARGET,
@@ -182,11 +183,12 @@ export function NodeRealityTab({ node, onUseTargetForInbound }: NodeRealityTabPr
           <div className="space-y-2">
             {results.map((item) => {
               const rating = renderStars(item);
-              const sans = Array.isArray(item.serverNames) && item.serverNames.length > 0
+              const rawSans = Array.isArray(item.serverNames) && item.serverNames.length > 0
                 ? item.serverNames
                 : item.host
                   ? [item.host]
                   : [];
+              const sans = mergeRealityTargetServerNames(item.target, rawSans);
 
               return (
                 <InnerTile

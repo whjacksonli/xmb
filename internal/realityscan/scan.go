@@ -117,6 +117,23 @@ func FilterUsableSANs(dnsNames []string) []string {
 	return out
 }
 
+func EnsureTargetHostInSANs(host string, sans []string) []string {
+	h := strings.TrimSpace(host)
+	if h == "" || strings.HasPrefix(h, "*.") || net.ParseIP(h) != nil {
+		return sans
+	}
+	out := make([]string, 0, len(sans)+1)
+	out = append(out, h)
+	for _, item := range sans {
+		trimmed := strings.TrimSpace(item)
+		if trimmed == "" || strings.EqualFold(trimmed, h) {
+			continue
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
+
 func firstUsableName(leaf *x509.Certificate) string {
 	cn := strings.TrimSpace(leaf.Subject.CommonName)
 	if cn != "" && !strings.HasPrefix(cn, "*.") {
@@ -259,6 +276,7 @@ func ProbeAddr(dialHost string, port int, sni string, timeout time.Duration) *Re
 			}
 			if _, verr := leaf.Verify(opts); verr == nil {
 				res.CertValid = true
+				res.ServerNames = EnsureTargetHostInSANs(verifyHost, res.ServerNames)
 			} else {
 				res.Reason = "certificate not trusted: " + verr.Error()
 			}

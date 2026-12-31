@@ -372,6 +372,7 @@ export const ForwardSchema = z.object({
   up: z.number().int(),
   updatedAt: z.number().int(),
   upstreamBrokenReason: z.string().optional(),
+  xhttpSubConfig: z.lazy(() => ForwardXhttpSubConfigSchema).nullable().optional(),
 });
 export type Forward = z.infer<typeof ForwardSchema>;
 
@@ -415,6 +416,7 @@ export const ForwardFormInputSchema = z.object({
   targetInboundId: z.number().int().nullable().optional(),
   targetPort: z.number().int(),
   totalBytes: z.number().int(),
+  xhttpSubConfig: z.lazy(() => ForwardXhttpSubConfigSchema).nullable().optional(),
 });
 export type ForwardFormInput = z.infer<typeof ForwardFormInputSchema>;
 
@@ -441,6 +443,36 @@ export const ForwardShareLinkSchema = z.object({
   remark: z.string(),
 });
 export type ForwardShareLink = z.infer<typeof ForwardShareLinkSchema>;
+
+export const ForwardXhttpSubConfigSchema = z.object({
+  downlinkAddress: z.string(),
+  downlinkAlpn: z.string().optional(),
+  downlinkFingerprint: z.string().optional(),
+  downlinkHost: z.string().optional(),
+  downlinkPath: z.string().optional(),
+  downlinkPort: z.number().int(),
+  downlinkPublicKey: z.string().optional(),
+  downlinkSecurity: z.string(),
+  downlinkShortId: z.string().optional(),
+  downlinkSni: z.string().optional(),
+  downlinkSpiderX: z.string().optional(),
+  downlinkXPaddingBytes: z.string().optional(),
+  enabled: z.boolean(),
+  uplinkAddress: z.string().optional(),
+  uplinkAlpn: z.string().optional(),
+  uplinkFingerprint: z.string().optional(),
+  uplinkHost: z.string().optional(),
+  uplinkMode: z.string().optional(),
+  uplinkPath: z.string().optional(),
+  uplinkPort: z.number().int().optional(),
+  uplinkPublicKey: z.string().optional(),
+  uplinkSecurity: z.string().optional(),
+  uplinkShortId: z.string().optional(),
+  uplinkSni: z.string().optional(),
+  uplinkSpiderX: z.string().optional(),
+  uplinkXPaddingBytes: z.string().optional(),
+});
+export type ForwardXhttpSubConfig = z.infer<typeof ForwardXhttpSubConfigSchema>;
 
 export const HistoryOfSeedersSchema = z.object({
   id: z.number().int(),

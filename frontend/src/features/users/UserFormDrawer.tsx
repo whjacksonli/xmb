@@ -17,6 +17,103 @@ import { RandomUtil } from '@/utils';
 import { getMessage } from '@/utils/messageBus';
 
 const ONE_GB = 1024 * 1024 * 1024;
+const DEFAULT_VISION_FLOW = 'xtls-rprx-vision';
+
+export type FlowPreset = 'auto_tcp' | 'all_capable' | 'none' | 'custom';
+
+function isVlessInbound(ib: InboundOption | undefined): boolean {
+  return (ib?.protocol || '').toLowerCase() === 'vless';
+}
+
+function isFlowCapableInbound(ib: InboundOption | undefined): boolean {
+  if (!ib) return false;
+  if (typeof ib.tlsFlowCapable === 'boolean') return ib.tlsFlowCapable;
+  if (!isVlessInbound(ib)) return false;
+  const net = (ib.network || '').toLowerCase();
+  const sec = (ib.security || '').toLowerCase();
+  return net === 'tcp' && (sec === 'reality' || sec === 'tls');
+}
+
+function isTcpInbound(ib: InboundOption | undefined): boolean {
+  if (!ib) return false;
+  return (ib.network || 'tcp').toLowerCase() === 'tcp';
+}
+
+function formatInboundBadge(ib: InboundOption): string {
+  const protoRaw = (ib.protocol || '').toLowerCase();
+  const proto =
+    protoRaw === 'shadowsocks'
+      ? 'SS'
+      : protoRaw === 'hysteria'
+        ? 'HY2'
+        : protoRaw.toUpperCase();
+  const net = (ib.network || '').trim().toUpperCase();
+  if (protoRaw === 'vless' && net) {
+    return `${proto}·${net}`;
+  }
+  return proto;
+}
+
+function flowForInboundByPreset(
+  ib: InboundOption | undefined,
+  preset: Exclude<FlowPreset, 'custom'>,
+  visionVariant: string,
+): string {
+  if (!isFlowCapableInbound(ib)) return '';
+  if (preset === 'none') return '';
+  if (preset === 'all_capable') return visionVariant;
+  return isTcpInbound(ib) ? visionVariant : '';
+}
+
+function detectFlowPreset(
+  baseFlow: string,
+  selectedIds: ReadonlyArray<number>,
+  flows: Record<number, string>,
+  inboundsById: ReadonlyMap<number, InboundOption>,
+): FlowPreset {
+  const selectedCapable = selectedIds
+    .map((id) => inboundsById.get(id))
+    .filter((ib): ib is InboundOption => isFlowCapableInbound(ib));
+
+  if (selectedCapable.length === 0) {
+    return baseFlow.trim() !== '' ? 'auto_tcp' : 'none';
+  }
+
+  const allEmpty = selectedCapable.every((ib) => (flows[ib.id] ?? '').trim() === '');
+  if (allEmpty) return 'none';
+
+  const matchesAutoTcp = selectedCapable.every((ib) => {
+    const wantVision = isTcpInbound(ib);
+    const hasVision = (flows[ib.id] ?? '').trim() !== '';
+    return wantVision === hasVision;
+  });
+  if (matchesAutoTcp) return 'auto_tcp';
+
+  const allCapableEnabled = selectedCapable.every(
+    (ib) => (flows[ib.id] ?? '').trim() !== '',
+  );
+  if (allCapableEnabled) return 'all_capable';
+
+  return 'custom';
+}
+
+function resolveCanonicalFlow(
+  preset: FlowPreset,
+  selectedIds: ReadonlyArray<number>,
+  flows: Record<number, string>,
+  inboundsById: ReadonlyMap<number, InboundOption>,
+  visionVariant: string,
+): string {
+  if (preset === 'none') return '';
+  if (preset === 'auto_tcp' || preset === 'all_capable') return visionVariant;
+  for (const id of selectedIds) {
+    const ib = inboundsById.get(id);
+    if (!isFlowCapableInbound(ib)) continue;
+    const val = (flows[id] ?? '').trim();
+    if (val !== '') return val;
+  }
+  return '';
+}
 
 function bytesToGBString(bytes: number | undefined): string {
   if (!bytes || bytes <= 0) return '0';
@@ -38,6 +135,9 @@ export interface UserSaveInput {
   inboundIds: number[];
   attachIds: number[];
   detachIds: number[];
+  createInboundFlows?: Record<number, string>;
+  attachInboundFlows?: Record<number, string>;
+  resolvedInboundFlows?: Record<number, string>;
   externalLinks: ExternalLinkInput[];
   externalLinksChanged: boolean;
 }
@@ -56,6 +156,8 @@ interface EditBaseline {
   subId: string;
   uuid: string;
   flow: string;
+  inboundFlows: Record<number, string>;
+  hasServerInboundFlows: boolean;
   totalGBStr: string;
   expiryDateStr: string;
   reset: number;
@@ -129,11 +231,22 @@ export function UserFormDrawer({
     [nodes],
   );
 
+  const inboundsById = useMemo(() => {
+    const m = new Map<number, InboundOption>();
+    for (const ib of inbounds) {
+      m.set(ib.id, ib);
+    }
+    return m;
+  }, [inbounds]);
+
   const [email, setEmail] = useState('');
   const [subId, setSubId] = useState('');
   const [uuid, setUuid] = useState('');
   const [password, setPassword] = useState('');
-  const [flow, setFlow] = useState('');
+  const [flowPreset, setFlowPreset] = useState<FlowPreset>('auto_tcp');
+  const [visionVariant, setVisionVariant] = useState(DEFAULT_VISION_FLOW);
+  const [inboundFlows, setInboundFlows] = useState<Record<number, string>>({});
+  const [flowTouched, setFlowTouched] = useState(false);
   const [totalGB, setTotalGB] = useState('0');
   const [expiryDateStr, setExpiryDateStr] = useState('');
   const [resetDays, setResetDays] = useState('0');
@@ -175,6 +288,30 @@ export function UserFormDrawer({
       expiryDirtyRef.current = false;
 
       const src = hydrated.client;
+      const baseFlow = (src.flow || '').trim();
+      const serverFlows = hydrated.inboundFlows;
+      const hasServerInboundFlows = serverFlows !== undefined;
+      const initialFlows: Record<number, string> = {};
+      let detectedVariant =
+        baseFlow && baseFlow !== DEFAULT_VISION_FLOW ? baseFlow : DEFAULT_VISION_FLOW;
+
+      for (const id of initialInboundIds) {
+        const ib = inboundsById.get(id);
+        let f = '';
+        if (hasServerInboundFlows) {
+          f = (serverFlows[String(id)] ?? '').trim();
+        } else if (!ib || isFlowCapableInbound(ib)) {
+          f = baseFlow;
+        }
+        if (ib && !isFlowCapableInbound(ib)) {
+          f = '';
+        }
+        initialFlows[id] = f;
+        if (f && f !== DEFAULT_VISION_FLOW) {
+          detectedVariant = f;
+        }
+      }
+
       const normExt = normalizeExternalLinkRows(hydrated.externalLinks);
       const totalGBStr = bytesToGBString(src.totalGB);
       const expStr = toLocalDateInput(src.expiryTime);
@@ -185,7 +322,9 @@ export function UserFormDrawer({
         email: (src.email || '').trim(),
         subId: (src.subId || '').trim(),
         uuid: (src.uuid || '').trim(),
-        flow: src.flow || '',
+        flow: baseFlow,
+        inboundFlows: { ...initialFlows },
+        hasServerInboundFlows,
         totalGBStr,
         expiryDateStr: expStr,
         reset: cleanReset,
@@ -200,7 +339,10 @@ export function UserFormDrawer({
       setSubId(src.subId || '');
       setUuid(src.uuid || '');
       setPassword(src.password || '');
-      setFlow(src.flow || '');
+      setVisionVariant(detectedVariant);
+      setInboundFlows(initialFlows);
+      setFlowPreset(detectFlowPreset(baseFlow, initialInboundIds, initialFlows, inboundsById));
+      setFlowTouched(false);
       setTotalGB(totalGBStr);
       setExpiryDateStr(expStr);
       setResetDays(String(cleanReset));
@@ -216,7 +358,14 @@ export function UserFormDrawer({
     if (initializedSessionRef.current === 'add') {
       if (!seededAddInboundsRef.current && inbounds.length > 0) {
         seededAddInboundsRef.current = true;
-        setSelectedInboundIds(inbounds.map((ib) => ib.id));
+        const allIds = inbounds.map((ib) => ib.id);
+        setSelectedInboundIds(allIds);
+        const activePreset = flowPreset === 'custom' ? 'auto_tcp' : flowPreset;
+        const seededFlows: Record<number, string> = {};
+        for (const ib of inbounds) {
+          seededFlows[ib.id] = flowForInboundByPreset(ib, activePreset, visionVariant);
+        }
+        setInboundFlows(seededFlows);
       }
       return;
     }
@@ -225,11 +374,19 @@ export function UserFormDrawer({
     baselineRef.current = null;
     expiryDirtyRef.current = false;
 
+    const defaultFlows: Record<number, string> = {};
+    for (const ib of inbounds) {
+      defaultFlows[ib.id] = flowForInboundByPreset(ib, 'auto_tcp', DEFAULT_VISION_FLOW);
+    }
+
     setEmail(`u-${RandomUtil.randomLowerAndNum(6)}`);
     setSubId(RandomUtil.randomLowerAndNum(16));
     setUuid(RandomUtil.randomUUID());
     setPassword(RandomUtil.randomShadowsocksPassword());
-    setFlow('xtls-rprx-vision');
+    setVisionVariant(DEFAULT_VISION_FLOW);
+    setFlowPreset('auto_tcp');
+    setInboundFlows(defaultFlows);
+    setFlowTouched(false);
     setTotalGB('0');
     setExpiryDateStr('');
     setResetDays('0');
@@ -239,7 +396,7 @@ export function UserFormDrawer({
     setSelectedInboundIds(inbounds.map((ib) => ib.id));
     setExternalLinks([]);
     setNewExtLinksText('');
-  }, [open, isEdit, client, hydrated, initialInboundIds, inbounds]);
+  }, [open, isEdit, client, hydrated, initialInboundIds, inbounds, inboundsById, flowPreset, visionVariant]);
 
   const groupedInbounds = useMemo(() => {
     const groups = new Map<string, InboundOption[]>();
@@ -253,10 +410,67 @@ export function UserFormDrawer({
     return Array.from(groups.entries());
   }, [inbounds, nodeMap, localMasterId]);
 
+  const defaultFlowForNewAttachment = (ib: InboundOption | undefined): string => {
+    if (!isFlowCapableInbound(ib)) return '';
+    if (flowPreset === 'none') return '';
+    if (flowPreset === 'all_capable') return visionVariant;
+    return isTcpInbound(ib) ? visionVariant : '';
+  };
+
   const toggleInbound = (id: number) => {
-    setSelectedInboundIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
-    );
+    const adding = !selectedInboundIds.includes(id);
+    const nextSelected = adding
+      ? [...selectedInboundIds, id]
+      : selectedInboundIds.filter((x) => x !== id);
+    setSelectedInboundIds(nextSelected);
+    if (adding && inboundFlows[id] === undefined) {
+      const ib = inboundsById.get(id);
+      const nextFlows = {
+        ...inboundFlows,
+        [id]: defaultFlowForNewAttachment(ib),
+      };
+      setInboundFlows(nextFlows);
+    }
+  };
+
+  const selectAllInbounds = () => {
+    const allIds = inbounds.map((ib) => ib.id);
+    const nextFlows = { ...inboundFlows };
+    for (const ib of inbounds) {
+      if (nextFlows[ib.id] === undefined) {
+        nextFlows[ib.id] = defaultFlowForNewAttachment(ib);
+      }
+    }
+    setSelectedInboundIds(allIds);
+    setInboundFlows(nextFlows);
+  };
+
+  const applyPresetSelection = (nextPreset: Exclude<FlowPreset, 'custom'>) => {
+    const nextFlows: Record<number, string> = { ...inboundFlows };
+    for (const ib of inbounds) {
+      nextFlows[ib.id] = flowForInboundByPreset(ib, nextPreset, visionVariant);
+    }
+    setFlowPreset(nextPreset);
+    setInboundFlows(nextFlows);
+    setFlowTouched(true);
+  };
+
+  const toggleInboundFlow = (id: number) => {
+    const ib = inboundsById.get(id);
+    if (!isFlowCapableInbound(ib)) return;
+    const current = (inboundFlows[id] ?? '').trim();
+    const nextVal = current !== '' ? '' : visionVariant;
+    const nextFlows = {
+      ...inboundFlows,
+      [id]: nextVal,
+    };
+    setInboundFlows(nextFlows);
+    setFlowTouched(true);
+    const effectiveBase =
+      nextVal !== ''
+        ? visionVariant
+        : resolveCanonicalFlow('custom', selectedInboundIds, nextFlows, inboundsById, visionVariant);
+    setFlowPreset(detectFlowPreset(effectiveBase, selectedInboundIds, nextFlows, inboundsById));
   };
 
   const appendNewExternalLinks = () => {
@@ -326,9 +540,6 @@ export function UserFormDrawer({
       if (trimmedUuid !== base.uuid) {
         patch.id = trimmedUuid;
       }
-      if (flow.trim() !== base.flow.trim()) {
-        patch.flow = flow.trim();
-      }
       if (totalGB.trim() !== base.totalGBStr) {
         const gbNum = Math.max(0, Number(totalGB) || 0);
         patch.totalGB = Math.round(gbNum * ONE_GB);
@@ -358,6 +569,46 @@ export function UserFormDrawer({
       const nextSet = new Set(selectedInboundIds);
       const attachIds = selectedInboundIds.filter((id) => !prevSet.has(id));
       const detachIds = base.inboundIds.filter((id) => !nextSet.has(id));
+      const keptIds = selectedInboundIds.filter((id) => prevSet.has(id));
+
+      const nextCanonicalFlow = flowTouched
+        ? resolveCanonicalFlow(flowPreset, selectedInboundIds, inboundFlows, inboundsById, visionVariant)
+        : base.flow;
+
+      if (nextCanonicalFlow !== base.flow) {
+        patch.flow = nextCanonicalFlow;
+      }
+
+      const changedKeptFlows: Record<number, string> = {};
+      for (const id of keptIds) {
+        const ib = inboundsById.get(id);
+        if (!isFlowCapableInbound(ib)) continue;
+        const nextFlow = (inboundFlows[id] ?? '').trim();
+        const prevFlow = (base.inboundFlows[id] ?? '').trim();
+        if (typeof patch.flow === 'string') {
+          if (nextFlow !== patch.flow) {
+            changedKeptFlows[id] = nextFlow;
+          }
+        } else if (flowTouched && nextFlow !== prevFlow) {
+          changedKeptFlows[id] = nextFlow;
+        }
+      }
+      if (Object.keys(changedKeptFlows).length > 0) {
+        patch.inboundFlows = changedKeptFlows;
+      }
+
+      const effectiveAttachDefault =
+        typeof patch.flow === 'string' ? patch.flow : base.flow;
+      const attachInboundFlows: Record<number, string> = {};
+      for (const id of attachIds) {
+        const ib = inboundsById.get(id);
+        if (!isFlowCapableInbound(ib)) continue;
+        const nextFlow = (inboundFlows[id] ?? defaultFlowForNewAttachment(ib)).trim();
+        if (nextFlow !== effectiveAttachDefault) {
+          attachInboundFlows[id] = nextFlow;
+        }
+      }
+
       const externalLinksChanged = !areExternalLinksEqual(base.externalLinks, cleanedExtLinks);
 
       setSaving(true);
@@ -369,6 +620,7 @@ export function UserFormDrawer({
           inboundIds: selectedInboundIds,
           attachIds,
           detachIds,
+          ...(Object.keys(attachInboundFlows).length > 0 ? { attachInboundFlows } : {}),
           externalLinks: cleanedExtLinks,
           externalLinksChanged,
         });
@@ -382,7 +634,22 @@ export function UserFormDrawer({
           if (typeof patch.email === 'string') base.email = patch.email;
           if (typeof patch.subId === 'string') base.subId = patch.subId;
           if (typeof patch.id === 'string') base.uuid = patch.id;
-          if (typeof patch.flow === 'string') base.flow = patch.flow;
+          if (typeof patch.flow === 'string') {
+            base.flow = patch.flow;
+            for (const id of keptIds) {
+              if (isFlowCapableInbound(inboundsById.get(id))) {
+                base.inboundFlows[id] = patch.flow;
+              }
+            }
+          }
+          if (patch.inboundFlows && typeof patch.inboundFlows === 'object') {
+            for (const [k, v] of Object.entries(patch.inboundFlows as Record<string, string>)) {
+              base.inboundFlows[Number(k)] = v;
+            }
+          }
+          if (typeof patch.flow === 'string' || patch.inboundFlows !== undefined) {
+            setFlowTouched(false);
+          }
           if (typeof patch.totalGB === 'number') base.totalGBStr = totalGB.trim();
           if (typeof patch.expiryTime === 'number') {
             base.expiryDateStr = expiryDateStr;
@@ -398,6 +665,12 @@ export function UserFormDrawer({
         }
         if (res.attachedIds && res.attachedIds.length > 0) {
           base.inboundIds = Array.from(new Set([...base.inboundIds, ...res.attachedIds]));
+          for (const id of res.attachedIds) {
+            const ib = inboundsById.get(id);
+            base.inboundFlows[id] = isFlowCapableInbound(ib)
+              ? (inboundFlows[id] ?? defaultFlowForNewAttachment(ib)).trim()
+              : '';
+          }
         }
         if (res.detachedIds && res.detachedIds.length > 0) {
           const detSet = new Set(res.detachedIds);
@@ -425,12 +698,32 @@ export function UserFormDrawer({
       ? new Date(`${expiryDateStr}T23:59:59`).getTime()
       : 0;
     const trimmedPassword = password.trim() || RandomUtil.randomShadowsocksPassword();
+    const canonicalCreateFlow = resolveCanonicalFlow(
+      flowPreset,
+      selectedInboundIds,
+      inboundFlows,
+      inboundsById,
+      visionVariant,
+    );
+    const createInboundFlows: Record<number, string> = {};
+    const resolvedInboundFlows: Record<number, string> = {};
+    for (const id of selectedInboundIds) {
+      const ib = inboundsById.get(id);
+      const effective = isFlowCapableInbound(ib)
+        ? (inboundFlows[id] ?? defaultFlowForNewAttachment(ib)).trim()
+        : '';
+      resolvedInboundFlows[id] = effective;
+      if (isFlowCapableInbound(ib) && effective !== canonicalCreateFlow) {
+        createInboundFlows[id] = effective;
+      }
+    }
+
     const clientPayload: Record<string, unknown> = {
       email: cleanEmail,
       id: uuid.trim() || RandomUtil.randomUUID(),
       password: trimmedPassword,
       auth: trimmedPassword.slice(0, 16) || RandomUtil.randomLowerAndNum(12),
-      flow: flow.trim(),
+      flow: canonicalCreateFlow,
       security: 'auto',
       subId: cleanSub,
       totalGB: totalBytes,
@@ -450,6 +743,8 @@ export function UserFormDrawer({
         inboundIds: selectedInboundIds,
         attachIds: [],
         detachIds: [],
+        ...(Object.keys(createInboundFlows).length > 0 ? { createInboundFlows } : {}),
+        resolvedInboundFlows,
         externalLinks: cleanedExtLinks,
         externalLinksChanged: cleanedExtLinks.length > 0,
       });
@@ -562,13 +857,27 @@ export function UserFormDrawer({
 
           <label className="block space-y-1">
             <span className="text-xs font-medium text-[color:var(--xmb-text-muted)]">
-              VLESS Flow 流控
+              VLESS Flow 流控策略
             </span>
-            <NativeSelect value={flow} onChange={(e) => setFlow(e.target.value)}>
-              <option value="xtls-rprx-vision">xtls-rprx-vision（TCP+REALITY/TLS 推荐）</option>
-              <option value="">无流控（XHTTP / WS / gRPC）</option>
-              {flow !== '' && flow !== 'xtls-rprx-vision' ? (
-                <option value={flow}>{flow}</option>
+            <NativeSelect
+              aria-label="VLESS Flow 流控策略"
+              value={flowPreset}
+              onChange={(e) => {
+                const val = e.target.value as FlowPreset;
+                if (val !== 'custom') {
+                  applyPresetSelection(val);
+                }
+              }}
+            >
+              <option value="auto_tcp">
+                自动适配（TCP 启用 Vision，XHTTP / WS / gRPC 无流控）
+              </option>
+              <option value="all_capable">
+                全部支持流控入站启用 Vision（含 VLESS 加密 XHTTP）
+              </option>
+              <option value="none">全部无流控（所有入站关闭 Vision）</option>
+              {flowPreset === 'custom' ? (
+                <option value="custom">按入站独立设置（在下方挂载列表中切换）</option>
               ) : null}
             </NativeSelect>
           </label>
@@ -681,14 +990,19 @@ export function UserFormDrawer({
         </label>
 
         <div className="xmb-inner space-y-2.5 p-3.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-[color:var(--xmb-text)]">
-              挂载节点入站（已选 {selectedInboundIds.length}/{inbounds.length}）
-            </span>
-            <div className="flex gap-2 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-semibold text-[color:var(--xmb-text)]">
+                挂载节点入站（已选 {selectedInboundIds.length}/{inbounds.length}）
+              </div>
+              <div className="text-[11px] text-[color:var(--xmb-text-muted)]">
+                TCP 与 XHTTP 可同时挂载；支持流控的入站可点击右侧标签单独切换 Vision / 无流控
+              </div>
+            </div>
+            <div className="flex shrink-0 gap-2 text-xs">
               <button
                 type="button"
-                onClick={() => setSelectedInboundIds(inbounds.map((ib) => ib.id))}
+                onClick={selectAllInbounds}
                 className="text-[color:var(--xmb-inbound)] hover:underline cursor-pointer"
               >
                 全选
@@ -717,10 +1031,16 @@ export function UserFormDrawer({
                   <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                     {list.map((ib) => {
                       const checked = selectedInboundIds.includes(ib.id);
+                      const flowCapable = isFlowCapableInbound(ib);
+                      const vlessNoFlow = isVlessInbound(ib) && !flowCapable && Boolean(ib.network);
+                      const effectiveFlow = flowCapable
+                        ? (inboundFlows[ib.id] ?? defaultFlowForNewAttachment(ib)).trim()
+                        : '';
+                      const hasVision = effectiveFlow !== '';
                       return (
                         <label
                           key={ib.id}
-                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
+                          className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
                             checked
                               ? 'border-[color:var(--xmb-inbound)]/50 bg-[color:var(--xmb-inbound)]/10'
                               : 'border-[color:var(--xmb-border-subtle)] bg-[color:var(--xmb-card)]'
@@ -730,13 +1050,40 @@ export function UserFormDrawer({
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleInbound(ib.id)}
-                            className="accent-[color:var(--xmb-inbound)]"
+                            className="shrink-0 accent-[color:var(--xmb-inbound)]"
                           />
-                          <span className="truncate font-medium">
+                          <span className="min-w-0 flex-1 truncate font-medium">
                             {ib.remark || ib.tag || `:${ib.port}`}
                           </span>
-                          <span className="ml-auto font-mono text-[11px] text-[color:var(--xmb-text-muted)]">
-                            {(ib.protocol || '').toUpperCase()} :{ib.port}
+                          {checked && flowCapable ? (
+                            <button
+                              type="button"
+                              aria-label={`切换 ${ib.remark || ib.tag || ib.id} 流控`}
+                              title="点击单独切换此入站是否启用 Vision 流控"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                toggleInboundFlow(ib.id);
+                              }}
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors cursor-pointer ${
+                                hasVision
+                                  ? 'bg-[color:var(--xmb-inbound)] text-white'
+                                  : 'border border-[color:var(--xmb-border)] bg-[color:var(--xmb-card-solid)] text-[color:var(--xmb-text-muted)] hover:text-[color:var(--xmb-text)]'
+                              }`}
+                            >
+                              {hasVision ? 'Vision' : '无流控'}
+                            </button>
+                          ) : null}
+                          {checked && vlessNoFlow ? (
+                            <span
+                              title="该传输方式无需 Vision 流控，已自动不启用流控"
+                              className="shrink-0 rounded bg-[color:var(--xmb-card-inner)] px-1.5 py-0.5 text-[10px] leading-tight text-[color:var(--xmb-text-muted)]"
+                            >
+                              无流控
+                            </span>
+                          ) : null}
+                          <span className="shrink-0 font-mono text-[11px] text-[color:var(--xmb-text-muted)]">
+                            {formatInboundBadge(ib)} :{ib.port}
                           </span>
                         </label>
                       );

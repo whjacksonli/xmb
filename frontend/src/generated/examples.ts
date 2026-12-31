@@ -347,7 +347,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "totalBytes": 0,
     "up": 0,
     "updatedAt": 1700000000,
-    "upstreamBrokenReason": ""
+    "upstreamBrokenReason": "",
+    "xhttpSubConfig": null
   },
   "ForwardBulkInput": {
     "action": "renew",
@@ -389,7 +390,8 @@ export const EXAMPLES: Record<string, unknown> = {
     "targetHostCustom": null,
     "targetInboundId": null,
     "targetPort": 443,
-    "totalBytes": 0
+    "totalBytes": 0,
+    "xhttpSubConfig": null
   },
   "ForwardProbeSample": {
     "latencyMs": 38,
@@ -414,6 +416,34 @@ export const EXAMPLES: Record<string, unknown> = {
     "clientId": 1,
     "link": "vless://...",
     "remark": "RFC → JP-20"
+  },
+  "ForwardXhttpSubConfig": {
+    "downlinkAddress": "203.0.113.20",
+    "downlinkAlpn": "",
+    "downlinkFingerprint": "chrome",
+    "downlinkHost": "",
+    "downlinkPath": "/xhttp",
+    "downlinkPort": 443,
+    "downlinkPublicKey": "",
+    "downlinkSecurity": "reality",
+    "downlinkShortId": "",
+    "downlinkSni": "www.cloudflare.com",
+    "downlinkSpiderX": "/",
+    "downlinkXPaddingBytes": "100-1000",
+    "enabled": true,
+    "uplinkAddress": "",
+    "uplinkAlpn": "",
+    "uplinkFingerprint": "",
+    "uplinkHost": "",
+    "uplinkMode": "stream-up",
+    "uplinkPath": "/up",
+    "uplinkPort": 0,
+    "uplinkPublicKey": "",
+    "uplinkSecurity": "",
+    "uplinkShortId": "",
+    "uplinkSni": "",
+    "uplinkSpiderX": "",
+    "uplinkXPaddingBytes": "100-1000"
   },
   "HistoryOfSeeders": {
     "id": 0,

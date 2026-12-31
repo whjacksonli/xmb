@@ -32,6 +32,7 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 	}
 
 	attachments := make(map[int][]int, len(rows))
+	inboundFlowsByClient := make(map[int]map[int]string, len(rows))
 	for _, batch := range chunkInts(ids, sqlInChunk) {
 		var links []model.ClientInbound
 		if err := db.Where("client_id IN ?", batch).Order("inbound_id ASC").Find(&links).Error; err != nil {
@@ -39,19 +40,22 @@ func (s *ClientService) ExportAll() ([]ClientCreatePayload, error) {
 		}
 		for _, l := range links {
 			attachments[l.ClientId] = append(attachments[l.ClientId], l.InboundId)
+			if inboundFlowsByClient[l.ClientId] == nil {
+				inboundFlowsByClient[l.ClientId] = make(map[int]string)
+			}
+			inboundFlowsByClient[l.ClientId][l.InboundId] = l.FlowOverride
 		}
 	}
 
 	for i := range rows {
 		client := rows[i].ToClient()
-		// The per-inbound flow_override is the reliable flow for multi-inbound
-		// clients; the canonical column can be left stale by SyncInbound (#4792).
-		if flow, err := s.EffectiveFlow(db, rows[i].Id); err == nil && flow != "" {
+		if flow, err := s.IntendedFlow(db, &rows[i]); err == nil {
 			client.Flow = flow
 		}
 		out = append(out, ClientCreatePayload{
-			Client:     *client,
-			InboundIds: attachments[rows[i].Id],
+			Client:       *client,
+			InboundIds:   attachments[rows[i].Id],
+			InboundFlows: inboundFlowsByClient[rows[i].Id],
 		})
 	}
 	return out, nil
